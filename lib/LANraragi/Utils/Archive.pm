@@ -232,7 +232,7 @@ sub fetch_cbw_image ($url) {
 # Non-blocking CBW fetch helper for cbw_prefetch (follows validated redirects asynchronously).
 sub _cbw_prefetch_fetch_p ( $ua, $url, $hops_left ) {
     my $safe_url = eval { validate_outbound_url($url) };
-    return undef unless defined $safe_url;
+    return unless defined $safe_url;
 
     my $headers = { 'User-Agent' => 'Mozilla/5.0 (compatible; LANraragi CBW proxy)' };
     return $ua->get_p( $safe_url => $headers )->then(
@@ -240,12 +240,12 @@ sub _cbw_prefetch_fetch_p ( $ua, $url, $hops_left ) {
             my $res = $tx->result;
             if ( $res->is_redirect && $hops_left > 0 ) {
                 my $loc = $res->headers->location;
-                return undef unless defined $loc && length($loc);
+                return unless defined $loc && length($loc);
                 my $next_url = Mojo::URL->new($loc)->to_abs( Mojo::URL->new($safe_url) )->to_string;
                 return _cbw_prefetch_fetch_p( $ua, $next_url, $hops_left - 1 );
             }
-            return undef unless $res->is_success;
-            return undef unless _is_safe_cbw_content_type( $res->headers->content_type // '' );
+            return unless $res->is_success;
+            return unless _is_safe_cbw_content_type( $res->headers->content_type // '' );
             return $res->body;
         }
     );

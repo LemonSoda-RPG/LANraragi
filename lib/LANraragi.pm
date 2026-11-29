@@ -62,7 +62,7 @@ sub startup {
         # Generate a 256-bit cryptographically strong secret and store it with restricted permissions
         $secret = _generate_session_secret();
         if (IS_UNIX) {
-            sysopen( my $sfh, $secretfile_path, O_WRONLY | O_CREAT | O_TRUNC, 0600 )
+            sysopen( my $sfh, $secretfile_path, O_WRONLY | O_CREAT | O_TRUNC, oct('0600') )
               or die "Unable to create secret file '$secretfile_path': $!";
             print $sfh $secret;
             close($sfh);

@@ -533,7 +533,7 @@ sub write_pid_file {
     return unless defined $file && defined $pid && $pid =~ /\A(\d+)\z/;
 
     if (IS_UNIX) {
-        sysopen( my $fh, $file, O_WRONLY | O_CREAT | O_TRUNC, 0600 ) or return;
+        sysopen( my $fh, $file, O_WRONLY | O_CREAT | O_TRUNC, oct('0600') ) or return;
         print $fh $1;
         close($fh);
     } else {
@@ -547,13 +547,13 @@ sub write_pid_file {
 # Read a plain-text integer PID file. Returns positive integer PID or undef.
 sub read_pid_file {
     my ($file) = @_;
-    return undef unless defined $file && -f $file;
+    return unless defined $file && -f $file;
 
-    open( my $fh, "<", $file ) or return undef;
+    open( my $fh, "<", $file ) or return;
     my $raw = <$fh>;
     close($fh);
 
-    return undef unless defined $raw;
+    return unless defined $raw;
     $raw =~ s/\s+//g;
     return ( $raw =~ /\A([1-9]\d*)\z/ ) ? int($1) : undef;
 }
@@ -576,7 +576,7 @@ sub kill_pid_file {
         return $pid;
     }
     unlink($file) if defined $file && -e $file;
-    return undef;
+    return;
 }
 
 sub _is_forbidden_ipv4 {

@@ -8,6 +8,7 @@ import I18N from "i18n";
 export let dataTable = {};
 let originalTitle = document.title;
 let isComingFromPopstate = false;
+let hasConsumedInitialURL = false;
 export let currentSearch = "";
 let pendingSearch;
 
@@ -82,6 +83,7 @@ export function initializeAll() {
     localStorage.setItem("datatablesPageSize", Index.pageSize.toString());
 
     // Datatables configuration
+    hasConsumedInitialURL = false;
     dataTable = $(".datatables").DataTable({
         serverSide: true,
         processing: true,
@@ -158,6 +160,7 @@ function runSearch(page) {
     } else {
         dataTable.settings()[0].iInitDisplayStart = 0;
     }
+    hasConsumedInitialURL = true;
     dataTable.draw();
 
     // Re-load categories so the most recently selected/created ones appear first
@@ -346,7 +349,7 @@ export function drawCallback() {
         if (isComingFromPopstate) {
             // But don't fire this if we're coming from popstate
             isComingFromPopstate = false;
-        } else {
+        } else if (hasConsumedInitialURL) {
             const params = buildURLParameters();
             // compare against the URL that is already loaded, so a draw that did
             // not actually change the search does not add a history entry (an
