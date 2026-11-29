@@ -19,7 +19,8 @@ use constant IS_UNIX => ( $Config{osname} ne 'MSWin32' );
 use Exporter 'import';
 our @EXPORT_OK = qw(fetch put);
 
-my $cache = undef;
+my $cache     = undef;
+my $cache_pid = undef;
 
 sub calc_max_size() {
     return max(0, min(LANraragi::Model::Config->get_tempmaxsize, 4096));
@@ -43,13 +44,18 @@ sub initialize() {
             max_size => $disk_size,
         );
     }
+    $cache_pid = $$;
+}
+
+sub _ensure_cache() {
+    if ( !defined($cache) || !defined($cache_pid) || $cache_pid != $$ ) {
+        initialize();
+    }
 }
 
 # Fetches data from cache if available. Returns undef if nothing is there
 sub fetch( $key ) {
-    if (!defined($cache)) {
-        initialize;
-    }
+    _ensure_cache();
     my $logger = get_logger( "PageCache", "lanraragi" );
     $logger->debug("Fetch $key");
 
@@ -64,9 +70,7 @@ sub fetch( $key ) {
 
 # Attempts to store data in the cache. Do not assume that fetch will work immediately after, cache may be disabled etc
 sub put( $key, $content ) {
-    if (!defined($cache)) {
-        initialize;
-    }
+    _ensure_cache();
     my $logger = get_logger( "PageCache", "lanraragi" );
     $logger->debug("Put $key");
 
@@ -74,9 +78,7 @@ sub put( $key, $content ) {
 }
 
 sub clear() {
-    if (!defined($cache)) {
-        initialize;
-    }
+    _ensure_cache();
 
     my $logger = get_logger( "PageCache", "lanraragi" );
     $logger->debug("Clearing cache");

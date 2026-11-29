@@ -1,9 +1,8 @@
 package LANraragi::Controller::Api::Shinobu;
 use Mojo::Base 'Mojolicious::Controller';
-use Storable;
 use Config;
 
-use LANraragi::Utils::Generic qw(start_shinobu render_api_response);
+use LANraragi::Utils::Generic qw(start_shinobu render_api_response read_pid_file is_pid_alive kill_pid_file);
 use LANraragi::Utils::TempFolder qw(get_temp);
 use LANraragi::Model::Metrics;
 
@@ -20,14 +19,15 @@ sub shinobu_status {
     my $self    = shift->openapi->valid_input or return;
 
     if ( IS_UNIX ) {
-        my $shinobu = ${ retrieve( get_temp . "/shinobu.pid" ) };
+        my $pid      = read_pid_file( get_temp . "/shinobu.pid" ) // 0;
+        my $is_alive = $pid ? is_pid_alive($pid) : 0;
 
         $self->render(
             openapi => {
                 operation => "shinobu_status",
                 success   => 1,
-                is_alive  => $shinobu->poll(),
-                pid       => $shinobu->pid
+                is_alive  => $is_alive,
+                pid       => $pid
             }
         );
     } else {
@@ -62,10 +62,7 @@ sub reset_filemap {
     $redis->quit();
 
     if ( IS_UNIX ) {
-        my $shinobu = ${ retrieve( get_temp . "/shinobu.pid" ) };
-
-        #commit sudoku
-        $shinobu->kill();
+        kill_pid_file( get_temp . "/shinobu.pid" );
     } else {
         open( my $fh, "<", get_temp() . "/shinobu.pid-s6" );
         chomp(my $pid = <$fh>);
@@ -101,10 +98,7 @@ sub stop_shinobu {
     my $self    = shift->openapi->valid_input or return;
 
     if ( IS_UNIX ) {
-        my $shinobu = ${ retrieve( get_temp . "/shinobu.pid" ) };
-
-        #commit sudoku
-        $shinobu->kill();
+        kill_pid_file( get_temp . "/shinobu.pid" );
     } else {
         open( my $fh, "<", get_temp() . "/shinobu.pid-s6" );
         chomp(my $pid = <$fh>);
@@ -123,10 +117,7 @@ sub restart_shinobu {
     my $self    = shift->openapi->valid_input or return;
 
     if ( IS_UNIX ) {
-        my $shinobu = ${ retrieve( get_temp . "/shinobu.pid" ) };
-
-        #commit sudoku
-        $shinobu->kill();
+        kill_pid_file( get_temp . "/shinobu.pid" );
     } else {
         open( my $fh, "<", get_temp() . "/shinobu.pid-s6" );
         chomp(my $pid = <$fh>);

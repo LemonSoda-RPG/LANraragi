@@ -74,12 +74,12 @@ sub apply_routes {
     $public_routes->get( '/js/:version/*filepath' => [ version => qr/\d+\.\d+\.\d+/ ] )->to(
         cb => sub {
             my $c = shift;
-            my $static_dir = @{ $self->static->paths }[0];
-            my $allowed_directory = $static_dir ."/";
-            my $relative_path = Mojo::Path->new( "js/" . $c->stash('filepath') )->canonicalize;
-            my $path_to_test = $allowed_directory . $relative_path;
+            my $static_dir        = @{ $self->static->paths }[0];
+            my $allowed_directory = $static_dir . "/js/";
+            my $relative_path     = Mojo::Path->new( "js/" . $c->stash('filepath') )->canonicalize;
+            my $path_to_test      = $static_dir . "/" . $relative_path;
 
-            if (!is_path_within($path_to_test, $allowed_directory)) {
+            if ( !is_path_within( $path_to_test, $allowed_directory ) ) {
                 return $c->reply->exception('Bad Request');
             }
 

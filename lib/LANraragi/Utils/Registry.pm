@@ -47,11 +47,17 @@ sub resolve_git_raw_url {
     my $logger = get_logger( "Registry", "lanraragi" );
 
     my ( $host, $owner, $repo );
-    # TODO(REVIEW): audit
-    if ( $url =~ m{^https?://([^/]+)/(.+)/([^/]+?)(?:\.git)?$} ) {
+    if ( $url =~ m{^https?://([^/]+)/([^/]+)/([^/]+?)(?:\.git)?$} ) {
         ( $host, $owner, $repo ) = ( $1, $2, $3 );
     } else {
         $logger->error("Cannot parse git URL: $url");
+        return;
+    }
+
+    if (   $host !~ /\A[A-Za-z0-9.-]+(?::\d+)?\z/
+        || $owner !~ /\A[A-Za-z0-9._-]+\z/ || $owner eq '.' || $owner eq '..'
+        || $repo  !~ /\A[A-Za-z0-9._-]+\z/ || $repo  eq '.' || $repo  eq '..' ) {
+        $logger->error("Invalid host/owner/repo component in git URL: $url");
         return;
     }
 
@@ -117,6 +123,7 @@ sub fetch_registry_resource {
 
         $logger->info("Fetching registry resource from $url");
         my $ua = Mojo::UserAgent->new;
+        $ua->connect_timeout(10)->request_timeout(30)->max_redirects(5);
         $ua->max_response_size($max_size) if defined $max_size;
         my $res = eval { $ua->get($url)->result };
         return ( 502, undef, "Cannot reach registry: $@" )                                          unless ( defined $res );
@@ -130,6 +137,7 @@ sub fetch_registry_resource {
 
         $logger->info("Fetching registry resource from $url");
         my $ua = Mojo::UserAgent->new;
+        $ua->connect_timeout(10)->request_timeout(30)->max_redirects(5);
         $ua->max_response_size($max_size) if defined $max_size;
         my $res = eval { $ua->get($url)->result };
         return ( 502, undef, "Cannot reach registry: $@" )                                          unless ( defined $res );

@@ -234,8 +234,8 @@ sub get_archive_json_multi (@ids) {
             }
         }
         @results = $redis->exec;
-        $redis->quit;
     };
+    $redis->quit;
 
     # Build the archive JSONs.
     for my $i ( 0 .. $#results ) {
@@ -520,7 +520,10 @@ sub set_tags ( $id, $newtags, $append = 0 ) {
     if ($append) {
 
         # If the new tags are empty, don't do anything
-        unless ( length $newtags ) { return; }
+        unless ( length $newtags ) {
+            $redis->quit;
+            return;
+        }
 
         if ($oldtags) {
             $oldtags = trim($oldtags);

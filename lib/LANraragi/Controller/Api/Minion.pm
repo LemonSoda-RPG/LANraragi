@@ -47,15 +47,51 @@ sub minion_job_detail {
     }
 }
 
+my %ALLOWED_MINION_TASKS = map { $_ => 1 } qw(
+    thumbnail_task
+    tank_thumbnail_task
+    page_thumbnails
+    regen_all_thumbnails
+    find_duplicates
+    build_stat_hashes
+    download_url
+    run_plugin
+    backup_json
+);
+
+my %THUMBDIR_ARG0_TASKS = map { $_ => 1 } qw(
+    thumbnail_task
+    tank_thumbnail_task
+    regen_all_thumbnails
+);
+
 # Queues a job into Minion.
 sub queue_minion_job {
 
     my ($self)   = shift->openapi->valid_input or return;
     my $jobname  = $self->stash('jobname');
-    my @jobargs  = decode_json( $self->req->param('args') );
-    my $priority = $self->req->param('priority') || 0;
+    my $raw_args = $self->req->param('args');
+    my $priority = $self->req->param('priority') // 0;
 
-    my $jobid = $self->minion->enqueue( $jobname => @jobargs => { priority => $priority } );
+    unless ( defined $jobname && $ALLOWED_MINION_TASKS{$jobname} ) {
+        return render_api_response( $self, "queue_minion_job", "Job type '$jobname' is not allowed via this API." );
+    }
+
+    unless ( $priority =~ /\A-?\d+\z/ ) {
+        return render_api_response( $self, "queue_minion_job", "Invalid priority value." );
+    }
+
+    my $decoded_args = eval { decode_json( $raw_args // '' ) };
+    if ( $@ || ref($decoded_args) ne 'ARRAY' ) {
+        return render_api_response( $self, "queue_minion_job", "Invalid args parameter: must be a JSON array." );
+    }
+
+    # Prevent callers from injecting arbitrary filesystem paths into thumbnail tasks
+    if ( $THUMBDIR_ARG0_TASKS{$jobname} ) {
+        $decoded_args->[0] = $self->LRR_CONF->get_thumbdir;
+    }
+
+    my $jobid = $self->minion->enqueue( $jobname => $decoded_args => { priority => int($priority) } );
 
     $self->render(
         openapi => {

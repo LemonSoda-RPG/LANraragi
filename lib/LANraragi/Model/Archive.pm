@@ -30,20 +30,25 @@ use LANraragi::Utils::PageCache  qw(fetch put);
 use LANraragi::Utils::Redis      qw(redis_decode redis_encode);
 use LANraragi::Utils::Path       qw(unlink_path get_archive_path);
 
+my %SAFE_PAGE_FORMATS = map { $_ => 1 } qw(png jpg jpeg gif bmp jfif webp avif heif heic jxl tif tiff);
+
 # get_title(id)
 #   Returns the title for the archive matching the given id.
 #   Returns undef if the id doesn't exist.
 sub get_title ($id) {
 
     my $logger = get_logger( "Archives", "lanraragi" );
-    my $redis  = LANraragi::Model::Config->get_redis;
 
-    if ( $id eq "" ) {
+    if ( !defined $id || $id eq "" ) {
         $logger->debug("No archive ID provided.");
         return ();
     }
 
-    return redis_decode( $redis->hget( $id, "title" ) );
+    my $redis = LANraragi::Model::Config->get_redis;
+    my $title = redis_decode( $redis->hget( $id, "title" ) );
+    $redis->quit();
+
+    return $title;
 }
 
 # Functions used when dealing with archives.
@@ -186,8 +191,17 @@ sub serve_thumbnail {
 
     my ( $self, $id ) = @_;
 
+    unless ( defined $id && $id =~ /\A(?:[0-9a-zA-Z]{40}|TANK_\d{10})\z/ ) {
+        render_api_response( $self, "serve_thumbnail", "Invalid archive ID." );
+        return;
+    }
+
     my $page = $self->req->param('page');
-    $page = 0 unless $page;
+    $page = 0 unless defined $page && $page ne '';
+    unless ( $page =~ /\A\d+\z/ ) {
+        render_api_response( $self, "serve_thumbnail", "Invalid page number." );
+        return;
+    }
     my $is_first_page = $page == 0;
 
     my $no_fallback = $self->req->param('no_fallback');
@@ -243,6 +257,8 @@ sub serve_thumbnail {
         $res->etag($etag);
         $res->last_modified( Mojo::Date->new($mtime)->to_string );
         $res->cache_control("public, max-age=86400");
+        $res->header( 'X-Content-Type-Options' => 'nosniff' );
+        $res->header( 'Content-Security-Policy' => "default-src 'none'; sandbox" );
 
         if ( index( $self->req->headers->if_none_match // "", $etag ) >= 0 ) {
             $self->rendered(304);
@@ -294,6 +310,8 @@ sub serve_page {
     my $headers = $self->res->headers;
     $headers->etag($etag);
     $headers->cache_control("private, max-age=86400");
+    $headers->header( 'X-Content-Type-Options' => 'nosniff' );
+    $headers->header( 'Content-Security-Policy' => "default-src 'none'; sandbox" );
 
     if ( index( $self->req->headers->if_none_match // "", $etag ) >= 0 ) {
         $self->rendered(304);
@@ -322,8 +340,22 @@ sub serve_page {
         );
     } else {
 
-        # Get the file extension to report content-type properly
+        # Get the file extension to report content-type properly, restricting to safe raster image formats
         my ( $filename, $p, $file_ext ) = fileparse( $path, qr/\.[^.]*/ );
+        my $format = lc( substr( $file_ext // '', 1 ) );
+        unless ( $SAFE_PAGE_FORMATS{$format} ) {
+            $logger->warn("Blocked serving non-image page entry '$path' for archive $id");
+            $self->render(
+                json => {
+                    operation => "serve_page",
+                    success   => 0,
+                    error     => "Unsupported page format."
+                },
+                status => 415
+            );
+            return;
+        }
+
         my $content = get_page_data( $id, $path );
         $logger->debug( "Data size:" . length($content) );
 
@@ -331,7 +363,7 @@ sub serve_page {
         $self->render_file(
             data                => $content,
             content_disposition => "inline",
-            format              => substr( $file_ext, 1 ),
+            format              => $format,
             filename            => $filename . $file_ext
         );
     }

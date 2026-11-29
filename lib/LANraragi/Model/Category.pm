@@ -19,6 +19,7 @@ sub get_category_list {
 
     # Categories are represented by SET_[timestamp] in DB. Can't wait for 2038!
     my @cats = $redis->keys('SET_??????????');
+    $redis->quit();
 
     # Jam categories into an array of hashes
     my @result;
@@ -58,7 +59,7 @@ sub get_categories_containing_archive {
     for my $category (@categories) {
         my @archives = @{ $category->{"archives"} };
 
-        if ( grep( /^$archive_id$/, @archives ) ) {
+        if ( grep { $_ eq $archive_id } @archives ) {
             $logger->debug( "$archive_id is in '" . $category->{name} . "'" );
             push @filteredcats, $category;
         }
@@ -76,17 +77,20 @@ sub get_category {
     my $logger = get_logger( "Categories", "lanraragi" );
     my $redis  = LANraragi::Model::Config->get_redis;
 
-    if ( $cat_id eq "" ) {
+    if ( !defined $cat_id || $cat_id eq "" ) {
         $logger->debug("No category ID provided.");
+        $redis->quit();
         return ();
     }
 
     unless ( length($cat_id) == 14 && $redis->exists($cat_id) ) {
         $logger->warn("$cat_id doesn't exist in the database!");
+        $redis->quit();
         return ();
     }
 
     my %category = $redis->hgetall($cat_id);
+    $redis->quit();
 
     # redis-decode the name, and the search terms if they exist
     ( $_ = redis_decode($_) ) for ( $category{name}, $category{search} );
@@ -125,17 +129,13 @@ sub create_category {
 
     # Set all fields of the category object
     unless ( length($cat_id) ) {
-        $cat_id = "SET_" . time();
+        my $ts = time();
+        $cat_id = "SET_" . $ts;
 
-        my $isnewkey = 0;
-        until ($isnewkey) {
-
-            # Check if the category ID exists, move timestamp further if it does
-            if ( $redis->exists($cat_id) ) {
-                $cat_id = "SET_" . ( time() + 1 );
-            } else {
-                $isnewkey = 1;
-            }
+        # Increment timestamp monotonically until an unused key is found
+        while ( $redis->exists($cat_id) ) {
+            $ts++;
+            $cat_id = "SET_" . $ts;
         }
 
         # Default values for new category
@@ -223,7 +223,7 @@ sub add_to_category {
             return ( 0, $err );
         }
 
-        if ( "@cat_archives" =~ m/$arc_id/ ) {
+        if ( grep { $_ eq $arc_id } @cat_archives ) {
             $err = "$arc_id already present in category $cat_id, doing nothing.";
             $logger->warn($err);
             $redis->quit;

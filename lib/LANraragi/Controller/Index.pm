@@ -20,10 +20,13 @@ sub random_archive {
     my $redis = $self->LRR_CONF->get_redis;
 
     # We get a random archive ID.
-    # We check for the length to (sort-of) avoid not getting an archive ID.
-    # TODO: This will loop infinitely if there are zero archives in store.
-    until ($archiveexists) {
+    # Bound attempts so an empty or unpopulated DB cannot cause an infinite loop.
+    my $max_attempts = 50;
+    my $attempts     = 0;
+    until ( $archiveexists || $attempts >= $max_attempts ) {
+        $attempts++;
         $archive = $redis->randomkey();
+        last unless defined $archive;
 
         $self->LRR_LOGGER->debug("Found key $archive");
 
@@ -32,11 +35,16 @@ sub random_archive {
             && $redis->type($archive) eq "hash"
             && $redis->hexists( $archive, "file" ) ) {
             my $arclocation = get_archive_path( $redis, $archive );
-            if ( -e $arclocation ) { $archiveexists = 1; }
+            if ( defined $arclocation && -e $arclocation ) { $archiveexists = 1; }
         }
     }
 
     $redis->quit();
+
+    unless ($archiveexists) {
+        $self->redirect_to('index');
+        return;
+    }
 
     #We redirect to the reader, with the key as parameter.
     $self->redirect_to( '/reader?id=' . $archive );

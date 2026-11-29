@@ -110,18 +110,17 @@ sub get_redis_conf {
     my $default = $_[1];
 
     my $redis = get_redis_config();
+    my $raw   = $redis->hget( "LRR_CONFIG", $param );
+    $redis->quit();
 
-    if ( $redis->hexists( "LRR_CONFIG", $param ) ) {
-
-        my $value = redis_decode( $redis->hget( "LRR_CONFIG", $param ) );
+    if ( defined $raw ) {
+        my $value = redis_decode($raw);
 
         # Failsafe against blank config values
         unless ( $value =~ /^\s*$/ ) {
-            $redis->quit();
             return $value;
         }
     }
-    $redis->quit();
     return $default;
 }
 

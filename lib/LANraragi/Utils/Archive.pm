@@ -17,7 +17,7 @@ use File::Temp qw(tempfile);
 use Encode;
 use Encode::Guess qw/euc-jp shiftjis 7bit-jis/;
 use Redis;
-use Cwd;
+use Cwd qw(abs_path);
 use Data::Dumper;
 use Archive::Libarchive qw( ARCHIVE_OK );
 use Archive::Libarchive::Extract;
@@ -25,11 +25,12 @@ use Archive::Libarchive::Peek;
 use File::Temp qw(tempdir);
 use POSIX qw(strerror);
 use Mojo::DOM;
+use Mojo::URL;
 use Mojo::UserAgent;
 
 use LANraragi::Utils::TempFolder qw(get_temp);
 use LANraragi::Utils::Logging    qw(get_logger);
-use LANraragi::Utils::Generic    qw(is_image shasum_str);
+use LANraragi::Utils::Generic    qw(is_image shasum_str validate_outbound_url);
 use LANraragi::Utils::Redis      qw(redis_decode redis_encode);
 use LANraragi::Utils::Path       qw(get_archive_path open_path_or_die);
 use LANraragi::Utils::Resizer    qw(get_resizer);
@@ -40,6 +41,14 @@ use LANraragi::Utils::PageCache  qw(fetch put);
 use Exporter 'import';
 our @EXPORT_OK =
   qw(is_file_in_archive extract_file_from_archive extract_single_file extract_thumbnail generate_thumbnail get_filelist is_cbw parse_cbw_urls cbw_prefetch);
+
+use constant {
+    MAX_CBW_RANGE      => 5000,
+    MAX_CBW_PAGES      => 10000,
+    MAX_CBW_URL_CACHE  => 200,
+    MAX_CBW_IMAGE_SIZE => 50 * 1024 * 1024,
+    MAX_CBW_REDIRECTS  => 5,
+};
 
 sub is_pdf {
     my ( $filename, $dirs, $suffix ) = fileparse( $_[0], qr/\.[^.]*/ );
@@ -89,7 +98,11 @@ sub parse_cbw_xml ($xml) {
         # Substitute {Key} tokens with their variable values.
         $url =~ s/\{([^}]+)\}/ defined $variables{$1} ? $variables{$1} : "{$1}" /ge;
 
-        push @urls, expand_cbw_range($url);
+        my @expanded = expand_cbw_range($url);
+        if ( scalar(@urls) + scalar(@expanded) > MAX_CBW_PAGES ) {
+            die "CBW file exceeds maximum allowed page count (" . MAX_CBW_PAGES . ").\n";
+        }
+        push @urls, @expanded;
     }
 
     die "No image URLs found in CBW file.\n" unless @urls;
@@ -107,6 +120,11 @@ sub expand_cbw_range ($url) {
     # contains more than one bracket pair (unlikely in practice, but correct).
     if ( $url =~ /^(.*?)\[([^:\]]*):(\d+)-(\d+)\](.*)$/ ) {
         my ( $prefix, $format, $start, $end, $suffix ) = ( $1, $2, $3, $4, $5 );
+
+        my $count = abs( $end - $start ) + 1;
+        if ( $count > MAX_CBW_RANGE ) {
+            die "CBW range [$start-$end] exceeds maximum allowed expansion (" . MAX_CBW_RANGE . ").\n";
+        }
 
         my $width = length($format);
         my @expanded;
@@ -129,6 +147,10 @@ sub parse_cbw_urls ($file) {
     # Memorize parsed URL lists by file path so that extract_single_file
     # (called once per page) doesn't re-read/re-parse the XML every time.
     state %url_cache;
+
+    if ( !exists $url_cache{$file} && scalar( keys %url_cache ) >= MAX_CBW_URL_CACHE ) {
+        %url_cache = ();
+    }
 
     return @{ $url_cache{$file} //= do {
         open_path_or_die( my $fh, '<:raw', $file );
@@ -153,6 +175,16 @@ sub cbw_page_name ( $index, $url, $total ) {
     return sprintf( "%0*d.%s", $width, $index, $ext );
 }
 
+sub _is_safe_cbw_content_type ($content_type) {
+    return 1 unless defined $content_type && length($content_type);
+    my $ct = lc($content_type);
+    $ct =~ s/;.*$//;
+    $ct =~ s/^\s+|\s+$//g;
+    return 0 if $ct eq 'image/svg+xml';
+    return 1 if $ct =~ m{\Aimage/} || $ct eq 'application/octet-stream';
+    return 0;
+}
+
 # fetch_cbw_image($url)
 # Downloads a single CBW page image and returns its raw bytes.
 # The server proxies remote images so the rest of the stack (thumbnails, resizing, page cache)
@@ -163,27 +195,65 @@ sub fetch_cbw_image ($url) {
 
     state $ua = Mojo::UserAgent->new;
 
-    # Prevent a hung remote server from blocking the event loop indefinitely.
+    # Prevent a hung or oversized remote server from blocking or exhausting memory.
     $ua->connect_timeout(10);
     $ua->request_timeout(30);
+    $ua->max_response_size(MAX_CBW_IMAGE_SIZE);
+    $ua->max_redirects(0);
 
-    # Some CDNs reject requests without a browser-like User-Agent (hotlink protection).
-    my $tx = $ua->max_redirects(5)->get(
-        $url => {
-            'User-Agent' => 'Mozilla/5.0 (compatible; LANraragi CBW proxy)'
+    my $current_url = validate_outbound_url($url);
+    my $headers     = { 'User-Agent' => 'Mozilla/5.0 (compatible; LANraragi CBW proxy)' };
+    my $res;
+
+    for my $hop ( 0 .. MAX_CBW_REDIRECTS ) {
+        my $tx = $ua->get( $current_url => $headers );
+        $res = $tx->result;
+
+        if ( $res->is_redirect ) {
+            die "Too many redirects fetching CBW image from $url\n" if $hop == MAX_CBW_REDIRECTS;
+            my $loc = $res->headers->location;
+            die "Redirect missing Location header for CBW image $current_url\n" unless defined $loc && length($loc);
+            $current_url = validate_outbound_url( Mojo::URL->new($loc)->to_abs( Mojo::URL->new($current_url) )->to_string );
+            next;
         }
-    );
+        last;
+    }
 
-    my $res = $tx->result;
     die "Failed to fetch CBW image from $url: " . $res->code . " " . $res->message . "\n"
       unless $res->is_success;
+
+    my $ct = $res->headers->content_type // '';
+    die "Blocked non-image CBW response content-type '$ct' from $url\n"
+      unless _is_safe_cbw_content_type($ct);
 
     return $res->body;
 }
 
+# Non-blocking CBW fetch helper for cbw_prefetch (follows validated redirects asynchronously).
+sub _cbw_prefetch_fetch_p ( $ua, $url, $hops_left ) {
+    my $safe_url = eval { validate_outbound_url($url) };
+    return undef unless defined $safe_url;
+
+    my $headers = { 'User-Agent' => 'Mozilla/5.0 (compatible; LANraragi CBW proxy)' };
+    return $ua->get_p( $safe_url => $headers )->then(
+        sub ($tx) {
+            my $res = $tx->result;
+            if ( $res->is_redirect && $hops_left > 0 ) {
+                my $loc = $res->headers->location;
+                return undef unless defined $loc && length($loc);
+                my $next_url = Mojo::URL->new($loc)->to_abs( Mojo::URL->new($safe_url) )->to_string;
+                return _cbw_prefetch_fetch_p( $ua, $next_url, $hops_left - 1 );
+            }
+            return undef unless $res->is_success;
+            return undef unless _is_safe_cbw_content_type( $res->headers->content_type // '' );
+            return $res->body;
+        }
+    );
+}
+
 # cbw_prefetch($archive, $id, $current_path, $count)
-# After a CBW page is served, prefetch the next $count pages into PageCache
-# so they are instant cache hits on forward navigation.
+# After a CBW page is served, prefetch the next $count pages into PageCache asynchronously
+# so they are instant cache hits on forward navigation without blocking the event loop.
 sub cbw_prefetch ( $archive, $id, $current_path, $count = 3 ) {
 
     my $logger = get_logger( "Archive", "lanraragi" );
@@ -199,6 +269,12 @@ sub cbw_prefetch ( $archive, $id, $current_path, $count = 3 ) {
     }
     return unless defined $current_idx;
 
+    state $async_ua = Mojo::UserAgent->new;
+    $async_ua->connect_timeout(10);
+    $async_ua->request_timeout(30);
+    $async_ua->max_response_size(MAX_CBW_IMAGE_SIZE);
+    $async_ua->max_redirects(0);
+
     for my $offset ( 1 .. $count ) {
         my $idx = $current_idx + $offset;
         last if $idx > $#pages;
@@ -210,15 +286,25 @@ sub cbw_prefetch ( $archive, $id, $current_path, $count = 3 ) {
         # Skip if already in cache
         next if fetch($cache_key);
 
-        $logger->debug("CBW prefetch: page $idx ($path) from $url");
+        $logger->debug("CBW prefetch (async): page $idx ($path) from $url");
 
-        my $content = eval { fetch_cbw_image($url) };
-        if ($content) {
-            put( $cache_key, $content );
-            $logger->debug("CBW prefetch OK: $cache_key");
-        } else {
-            $logger->debug("CBW prefetch failed for $url");
-        }
+        my $p = _cbw_prefetch_fetch_p( $async_ua, $url, MAX_CBW_REDIRECTS );
+        next unless defined $p;
+
+        $p->then(
+            sub ($content) {
+                if ( defined $content && length($content) ) {
+                    put( $cache_key, $content );
+                    $logger->debug("CBW prefetch OK: $cache_key");
+                } else {
+                    $logger->debug("CBW prefetch returned empty/rejected content for $url");
+                }
+            }
+        )->catch(
+            sub ($err) {
+                $logger->debug("CBW prefetch failed for $url: $err");
+            }
+        );
     }
 }
 
@@ -258,16 +344,28 @@ sub extract_thumbnail ( $thumbdir, $id, $page, $set_cover, $use_hq ) {
 
     my $redis = LANraragi::Model::Config->get_redis;
     my $file  = get_archive_path( $redis, $id );
+    $redis->quit() unless $set_cover;
 
     # Get first image from archive using filelist
-    my @filelist        = get_filelist($file, $id);
+    my @filelist        = eval { get_filelist( $file, $id ) };
+    if ( my $err = $@ ) {
+        $redis->quit() if $set_cover;
+        die $err;
+    }
     my $requested_image = $filelist[ $page > 0 ? $page - 1 : 0 ];
 
-    die "Requested image not found: $id page $page" unless $requested_image;
+    unless ($requested_image) {
+        $redis->quit() if $set_cover;
+        die "Requested image not found: $id page $page";
+    }
     $logger->debug("Extracting thumbnail for $id page $page from $requested_image");
 
     # Extract requested image to temp dir if it doesn't already exist
-    my $arcimg = extract_single_file( $file, $requested_image );
+    my $arcimg = eval { extract_single_file( $file, $requested_image ) };
+    if ( my $err = $@ ) {
+        $redis->quit() if $set_cover;
+        die $err;
+    }
 
     # For CBW archives, stash the downloaded bytes in PageCache so the
     # reader (get_page_data) hits cache instead of re-fetching from remote.
@@ -373,6 +471,7 @@ sub get_filelist ($archive, $arcid) {
         }
 
         my $e = Archive::Libarchive::Entry->new;
+        my $apple_peek;
         while ( $r->next_header($e) == ARCHIVE_OK ) {
 
             my $filesize = ( $e->size_is_set eq 64 ) ? $e->size : 0;
@@ -390,8 +489,8 @@ sub get_filelist ($archive, $arcid) {
             }
 
             if ( is_apple_signature_like_path($filename) ) {
-                my $peek = Archive::Libarchive::Peek->new( filename => $archive );
-                if ( is_apple_signature( $peek, $filename ) ) {
+                $apple_peek //= Archive::Libarchive::Peek->new( filename => $archive );
+                if ( is_apple_signature( $apple_peek, $filename ) ) {
                     $r->read_data_skip;
                     next;
                 }
@@ -505,7 +604,7 @@ sub is_file_in_archive ( $archive, $wantedname ) {
         my ( $name, $path, $suffix ) = fileparse( $file, qr/\.[^.]*/ );
 
         # If the end of the file contains $wantedname we're good
-        if ( "$name$suffix" =~ /$wantedname$/ ) {
+        if ( "$name$suffix" =~ /\Q$wantedname\E$/ ) {
             $logger->debug("OK!");
             $found = $file;
             last;
@@ -521,16 +620,37 @@ sub extract_single_file_to_file ( $archive, $filepath, $destination ) {
 
     my $logger = get_logger( "Archive", "lanraragi" );
 
-    my $outfile = "$destination/$filepath";
+    # Guard against zip-slip / path traversal in archive entry names
+    if (  !defined $filepath
+        || $filepath eq ''
+        || index( $filepath, "\0" ) >= 0
+        || $filepath =~ m{\A[/\\]}
+        || $filepath =~ m{\A[A-Za-z]:}
+        || $filepath =~ m{\\}
+        || $filepath =~ m{(?:\A|/)\.\.(?:/|\z)} ) {
+        die "Refusing to extract unsafe archive entry path '$filepath'\n";
+    }
+
+    my $resolved_dest = abs_path($destination);
+    die "Destination directory '$destination' does not exist\n"
+      unless defined $resolved_dest && -d $resolved_dest;
+
+    my $outfile = "$resolved_dest/$filepath";
     $logger->debug("Output for single file extraction: $outfile");
 
     # Remove file from $outfile and hand the full directory to make_path
     my ( $name, $path, $suffix ) = fileparse( $outfile, qr/\.[^.]*/ );
     make_path($path);
 
+    my $resolved_path = abs_path($path);
+    my $dest_prefix   = $resolved_dest =~ m{/\z} ? $resolved_dest : "$resolved_dest/";
+    unless ( defined $resolved_path && ( $resolved_path eq $resolved_dest || index( $resolved_path, $dest_prefix ) == 0 ) ) {
+        die "Refusing to extract archive entry outside destination directory: '$filepath'\n";
+    }
+
     my $contents = extract_single_file( $archive, $filepath );
 
-    open( my $fh, '>', $outfile )
+    open( my $fh, '>:raw', $outfile )
       or die "Could not open file '$outfile' $!";
     print $fh $contents;
     close $fh;
@@ -546,8 +666,8 @@ sub extract_single_file ( $archive, $filepath ) {
     if ( is_cbw($archive) ) {
 
         # CBW page names are synthetic (0001.jpg...); the leading digits are the 1-based index into the URL list.
-        my ($index) = $filepath =~ /^(\d+)/;
-        die "Invalid CBW page name '$filepath'\n" unless defined $index;
+        my ($index) = $filepath =~ /\A(\d+)(?:\.[A-Za-z0-9]+)?\z/;
+        die "Invalid CBW page name '$filepath'\n" unless defined $index && $index >= 1;
 
         my @urls = parse_cbw_urls($archive);
         my $url  = $urls[ $index - 1 ];
@@ -559,9 +679,9 @@ sub extract_single_file ( $archive, $filepath ) {
 
     if ( is_pdf($archive) ) {
 
-        # For pdfs the filenames are always x.jpg, so we pull the page number from that
-        my $page = $filepath;
-        $page =~ s/^(\d+).jpg$/$1/;
+        # For pdfs the filenames are always <1-based page>.jpg
+        my ($page) = $filepath =~ /\A([1-9]\d*)\.jpg\z/;
+        die "Invalid PDF page name '$filepath'\n" unless defined $page;
 
         # Decode path before passing it to VIPS
         $archive = decode_utf8($archive);

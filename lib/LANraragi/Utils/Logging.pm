@@ -153,19 +153,22 @@ sub get_lines_from_file {
     my $lines = $_[0];
     my $file  = $_[1];
 
+    # Clamp requested line count to prevent memory/CPU DoS
+    $lines = ( defined $lines && $lines =~ /\A\d+\z/ ) ? int($lines) : 100;
+    $lines = 1     if $lines < 1;
+    $lines = 10000 if $lines > 10000;
+
     #Load the last X lines of file
     if ( -e $file ) {
         my $bw  = File::ReadBackwards->new($file);
-        my $res = "";
-        for ( my $i = 0; $i <= $lines; $i++ ) {
+        my @buf;
+        for ( my $i = 0; $i < $lines; $i++ ) {
             my $line = $bw->readline();
-            if ($line) {
-                $res = $line . $res;
-            }
-
+            last unless defined $line;
+            push @buf, $line;
         }
 
-        return decode_utf8($res);
+        return decode_utf8( join( '', reverse @buf ) );
     }
 
     return "No logs to be found here!";

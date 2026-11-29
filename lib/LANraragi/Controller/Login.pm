@@ -12,6 +12,11 @@ sub check {
     my $pw       = $self->req->param('password') || '';
     my $redirect = $self->req->param('redirect') || 'index';
 
+    # Prevent open redirects: only allow 'index' or single-leading-slash relative paths
+    unless ( $redirect eq 'index' || $redirect =~ m{\A/(?![/\\])} ) {
+        $redirect = 'index';
+    }
+
     #match password we got with the authen hash stored in redis
     my $auth = get_authenticator;
     my $hash = $self->LRR_CONF->get_password;
@@ -38,7 +43,7 @@ sub check {
         $self->redirect_to($redirect);
     } else {
 
-        $self->LRR_LOGGER->warn( "Failed login attempt with password '$pw' from " . $self->tx->remote_address );
+        $self->LRR_LOGGER->warn( "Failed login attempt from " . $self->tx->remote_address );
 
         $self->render(
             template  => "login",

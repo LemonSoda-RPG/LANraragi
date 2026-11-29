@@ -203,27 +203,41 @@ sub restore_from_JSON {
     my $redis  = LANraragi::Model::Config->get_redis;
     my $logger = get_logger( "Backup/Restore", "lanraragi" );
     my $json   = decode_json($json_data);
+    unless ( ref($json) eq 'HASH' ) {
+        $redis->quit();
+        die "Invalid backup JSON: root must be an object.\n";
+    }
 
     $logger->info("Received a JSON backup to restore.");
 
     # Clean the database before restoring from JSON
     LANraragi::Utils::Database::clean_database();
 
-    my $cat_count   = 0;
-    my $total_cats  = scalar @{ $json->{categories} };
-    my $tank_count  = 0;
-    my $total_tanks = $json->{tankoubons} ? scalar @{ $json->{tankoubons} } : 0;
-    my $arc_count   = 0;
-    my $total_arcs  = scalar @{ $json->{archives} };
+    my @categories_list = ( ref( $json->{categories} ) eq 'ARRAY' ) ? @{ $json->{categories} } : ();
+    my @tankoubons_list = ( ref( $json->{tankoubons} ) eq 'ARRAY' ) ? @{ $json->{tankoubons} } : ();
+    my @archives_list   = ( ref( $json->{archives} ) eq 'ARRAY' )   ? @{ $json->{archives} }   : ();
+    my @stamps_list     = ( ref( $json->{stamps} ) eq 'ARRAY' )     ? @{ $json->{stamps} }     : ();
 
-    foreach my $category ( @{ $json->{categories} } ) {
+    my $cat_count   = 0;
+    my $total_cats  = scalar @categories_list;
+    my $tank_count  = 0;
+    my $total_tanks = scalar @tankoubons_list;
+    my $arc_count   = 0;
+    my $total_arcs  = scalar @archives_list;
+
+    foreach my $category (@categories_list) {
+        next unless ref($category) eq 'HASH';
 
         my $cat_id = $category->{"catid"};
+        unless ( defined $cat_id && $cat_id =~ /\ASET_\d{10}\z/ ) {
+            $logger->warn( "Skipping invalid category ID in backup: " . ( $cat_id // "<undef>" ) );
+            next;
+        }
         $logger->info("Restoring Category $cat_id...");
 
-        my $name     = redis_encode( $category->{"name"} );
-        my $search   = redis_encode( $category->{"search"} );
-        my @archives = @{ $category->{"archives"} };
+        my $name     = redis_encode( $category->{"name"} // "" );
+        my $search   = redis_encode( $category->{"search"} // "" );
+        my @archives = ( ref( $category->{"archives"} ) eq 'ARRAY' ) ? @{ $category->{"archives"} } : ();
 
         LANraragi::Model::Category::create_category( $name, $search, 0, $cat_id );
 
@@ -232,6 +246,7 @@ sub restore_from_JSON {
         $redis->hset( $cat_id, "archives", "[]" );
 
         foreach my $arcid (@archives) {
+            next unless defined $arcid && $arcid =~ /\A(?:[0-9a-zA-Z]{40}|TANK_\d{10})\z/;
             LANraragi::Model::Category::add_to_category( $cat_id, $arcid );
         }
 
@@ -247,15 +262,20 @@ sub restore_from_JSON {
         }
     }
 
-    foreach my $tank ( @{ $json->{tankoubons} } ) {
+    foreach my $tank (@tankoubons_list) {
+        next unless ref($tank) eq 'HASH';
 
         my $tank_id = $tank->{"tankid"};
+        unless ( defined $tank_id && $tank_id =~ /\ATANK_\d{10}\z/ ) {
+            $logger->warn( "Skipping invalid tankoubon ID in backup: " . ( $tank_id // "<undef>" ) );
+            next;
+        }
         $logger->info("Restoring Tankoubon $tank_id...");
 
-        my $name     = redis_encode( $tank->{"name"} );
+        my $name     = redis_encode( $tank->{"name"} // "" );
         my $summary  = $tank->{"summary"} // "";
         my $tags     = $tank->{"tags"}    // "";
-        my @archives = @{ $tank->{"archives"} };
+        my @archives = ( ref( $tank->{"archives"} ) eq 'ARRAY' ) ? @{ $tank->{"archives"} } : ();
 
         LANraragi::Model::Tankoubon::create_tankoubon( $name, $tank_id );
 
@@ -284,8 +304,13 @@ sub restore_from_JSON {
         }
     }
 
-    foreach my $archive ( @{ $json->{archives} } ) {
+    foreach my $archive (@archives_list) {
+        next unless ref($archive) eq 'HASH';
         my $id = $archive->{"arcid"};
+        unless ( defined $id && $id =~ /\A[0-9a-zA-Z]{40}\z/ ) {
+            $logger->warn( "Skipping invalid archive ID in backup: " . ( $id // "<undef>" ) );
+            next;
+        }
 
         #If the archive exists, restore metadata.
         if ( $redis->exists($id) ) {
@@ -317,24 +342,6 @@ sub restore_from_JSON {
             }
 
         }
-    }
-
-    foreach my $stamp ( @{ $json->{stamps} } ) {
-        my $stamp_id = $stamp->{"stamp_id"};
-
-        my $content = $stamp->{"content"};
-        my $position = $stamp->{"position"};
-        my $archive_id = $stamp->{"archive_id"};
-
-        #If the archive exists, restore metadata.
-        if ( $redis->exists($archive_id) ) {
-
-            ( $_ = redis_encode($_) ) for ( $content, $position, $archive_id );
-
-            $redis->hset( $stamp_id, "content", $content);
-            $redis->hset( $stamp_id, "position", $position);
-            $redis->hset( $stamp_id, "archive_id", $archive_id);
-        }
 
         $arc_count++;
 
@@ -349,6 +356,31 @@ sub restore_from_JSON {
                 total_archives       => $total_arcs,
                 status               => "Restoring archives..."
             );
+        }
+    }
+
+    foreach my $stamp (@stamps_list) {
+        next unless ref($stamp) eq 'HASH';
+        my $stamp_id = $stamp->{"stamp_id"};
+
+        my $content    = $stamp->{"content"};
+        my $position   = $stamp->{"position"};
+        my $archive_id = $stamp->{"archive_id"};
+
+        unless ( defined $stamp_id && $stamp_id =~ /\ASTAMPS_\d+_\d+\z/
+            && defined $archive_id && $archive_id =~ /\A[0-9a-zA-Z]{40}\z/ ) {
+            $logger->warn( "Skipping invalid stamp entry in backup: " . ( $stamp_id // "<undef>" ) );
+            next;
+        }
+
+        #If the archive exists, restore metadata.
+        if ( $redis->exists($archive_id) ) {
+
+            ( $_ = redis_encode($_) ) for ( $content, $position, $archive_id );
+
+            $redis->hset( $stamp_id, "content",    $content );
+            $redis->hset( $stamp_id, "position",   $position );
+            $redis->hset( $stamp_id, "archive_id", $archive_id );
         }
     }
 

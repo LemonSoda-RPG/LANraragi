@@ -17,6 +17,7 @@ sub process_upload {
     my $file     = $self->req->upload('file');
     my $catid    = $self->req->param('catid');
     my $filename = encode_utf8( $file->filename );
+    $filename =~ s/\x00//g;
 
     my $uploadMime = $file->headers->content_type;
 
@@ -27,6 +28,7 @@ sub process_upload {
         my $tempdir = tempdir();
 
         my ( $fn, $path, $ext ) = fileparse( $filename, qr/\.[^.]*/ );
+        $fn =~ s@[\\/:\x00]+@@g;
         my $byte_limit = LANraragi::Model::Config->enable_cryptofs ? 143 : 255;
 
         # don't allow the main filename to exceed 143/255 bytes after accounting

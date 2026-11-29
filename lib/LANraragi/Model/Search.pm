@@ -32,6 +32,7 @@ sub do_search ( $filter, $category_id, $start, $sortkey, $sortorder, $newonly, $
 
     unless ( $redis->exists("LAST_JOB_TIME") ) {
         $logger->warn("Search engine is not initialized yet. Please wait a few seconds.");
+        $redis->quit();
 
         # TODO - This is the only case where the API returns -1, but it's not really handled well clientside at the moment.
         return ( -1, -1, () );
@@ -41,7 +42,9 @@ sub do_search ( $filter, $category_id, $start, $sortkey, $sortorder, $newonly, $
     my $tankcount = $redis->scard("LRR_TANKGROUPED") + 0;
 
     # Get tank ids count
-    my $tankidscount = scalar( LANraragi::Model::Config->get_redis->keys('TANK_??????????') );
+    my $redis_db_count = LANraragi::Model::Config->get_redis;
+    my $tankidscount   = scalar( $redis_db_count->keys('TANK_??????????') );
+    $redis_db_count->quit();
 
     # Total number of archives (as int)
     my $total = $grouptanks ? $tankcount : $redis->zcard("LRR_TITLES") - $tankidscount;
@@ -51,20 +54,24 @@ sub do_search ( $filter, $category_id, $start, $sortkey, $sortorder, $newonly, $
     my $cachekey      = redis_encode("$category_id-$filter-$sortkey-$sortorder-$newonly-$untaggedonly-$grouptanks-$hidecompleted");
     my $cachekey_inv =
       redis_encode("$category_id-$filter-$sortkey-$sortorder_inv-$newonly-$untaggedonly-$grouptanks-$hidecompleted");
-    my ( $cachehit, @filtered ) = check_cache( $cachekey, $cachekey_inv );
 
-    # History-sorted searches can't use the search cache (setting lastreadtime
-    # doesn't, and shouldn't, cachebust it), but they don't have to re-scan the
-    # whole library on every request either: keep the result for a few seconds.
+    # History-sorted searches can't use the permanent search cache (setting lastreadtime
+    # doesn't, and shouldn't, cachebust it), but they use a short-TTL cache instead.
     my $lastread_key = "LRR_LASTREADCACHE_" . $cachekey;
+    my ( $cachehit, @filtered ) = ( 0, () );
     if ( $sortkey eq "lastread" ) {
         my $cached = $redis->get($lastread_key);
-        ( $cachehit, @filtered ) = ( 1, @{ thaw $cached } ) if $cached;
+        if ($cached) {
+            my @cached_list = @{ thaw $cached };
+            shift @cached_list;    # Discard prepended keyed_count
+            ( $cachehit, @filtered ) = ( 1, @cached_list );
+        }
+    } else {
+        ( $cachehit, @filtered ) = check_cache( $cachekey, $cachekey_inv );
     }
 
-    # Don't use cache for history searches since setting lastreadtime doesn't (and shouldn't) cachebust
-    unless ( $cachehit && $sortkey ne "lastread" ) {
-        $logger->debug("No cache available (or history-sorted search), doing a full DB parse.");
+    unless ($cachehit) {
+        $logger->debug("No cache available, doing a full DB parse.");
         my $keyed_count;
         ( $keyed_count, @filtered ) =
           search_uncached( $category_id, $filter, $sortkey, $sortorder, $newonly, $untaggedonly, $grouptanks, $hidecompleted );
@@ -505,6 +512,7 @@ sub sort_results ( $sortkey, $sortorder, @filtered ) {
 
     # Should there be no IDs requiring sorting, return an empty array directly
     if ( scalar @filtered == 0 ) {
+        $redis->quit();
         return ( 0, @sorted );
     }
 
@@ -590,7 +598,7 @@ LUA
         return cjson.encode(result)
 LUA
 
-        my $re  = qr/$sortkey/;
+        my $re  = qr/\Q$sortkey\E/;
         my $sha;
         eval { $sha = $redis->script_load($script); };
         if ($@) {
@@ -637,6 +645,8 @@ LUA
 
     # IDs missing the sort namespace always go to the back
     push @sorted, @unkeyed_ids;
+
+    $redis->quit();
 
     my $total_time = time() - $start_time;
     $logger->debug("[PERF] sort_results completed in ${total_time}s");
@@ -703,7 +713,7 @@ sub _fallback_tags ( $redis, $tmpfilter, $re, @filtered ) {
 
     %$tmpfilter = (
         %$tmpfilter,
-        map { $_ => ( $redis->hget( $_, "tags" ) =~ m/.*${re}:(.*?)(\,.*|$)/ ) ? $1 : "zzzz" } @archive_ids
+        map { $_ => ( ( $redis->hget( $_, "tags" ) // "" ) =~ m/.*${re}:(.*?)(\,.*|$)/ ) ? $1 : "zzzz" } @archive_ids
     );
 }
 

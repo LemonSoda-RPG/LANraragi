@@ -12,12 +12,13 @@ use URI::Escape;
 use File::Basename;
 use File::Temp qw(tempdir tmpnam);
 use File::Find qw(find);
+use Mojo::URL;
 
 use LANraragi::Utils::Archive  qw(extract_thumbnail);
 use LANraragi::Utils::Database qw(invalidate_cache compute_id set_title set_summary add_archive_to_redis add_timestamp_tag add_pagecount add_arcsize);
 use LANraragi::Utils::Logging  qw(get_logger);
 use LANraragi::Utils::Redis    qw(redis_encode);
-use LANraragi::Utils::Generic  qw(is_archive get_bytelength);
+use LANraragi::Utils::Generic  qw(is_archive get_bytelength validate_outbound_url);
 use LANraragi::Utils::String   qw(trim trim_CRLF trim_url);
 use LANraragi::Utils::Path     qw(create_path get_archive_path rename_path move_path unlink_path);
 
@@ -71,6 +72,9 @@ sub handle_incoming_file ( $tempfile, $catid, $tags, $title, $summary ) {
 
         # Trash temporary file
         unlink_path $tempfile;
+        $redis->quit();
+        $redis_search->quit();
+        $redis_config->quit();
 
         # The file already exists
         my $suffix = " Enable replace duplicated archive in config to replace old ones.";
@@ -151,16 +155,29 @@ sub handle_incoming_file ( $tempfile, $catid, $tags, $title, $summary ) {
 
     # Move the file to the content folder.
     # Move to a .upload first in case copy to the content folder takes a while...
-    move_path( $tempfile, $output_file . ".upload" )
-      or return ( 500, $id, $name, "The file couldn't be moved to your content folder: $!" );
+    unless ( move_path( $tempfile, $output_file . ".upload" ) ) {
+        my $err = $!;
+        $redis->quit();
+        $redis_search->quit();
+        $redis_config->quit();
+        return ( 500, $id, $name, "The file couldn't be moved to your content folder: $err" );
+    }
 
     # Then rename inside the content folder itself to proc Shinobu's filemap update.
-    rename_path( $output_file . ".upload", $output_file )
-      or return ( 500, $id, $name, "The file couldn't be renamed in your content folder: $!" );
+    unless ( rename_path( $output_file . ".upload", $output_file ) ) {
+        my $err = $!;
+        $redis->quit();
+        $redis_search->quit();
+        $redis_config->quit();
+        return ( 500, $id, $name, "The file couldn't be renamed in your content folder: $err" );
+    }
 
     # If the move didn't signal an error, but still doesn't exist, something is quite spooky indeed!
     # Really funky permissions that prevents viewing folder contents?
     unless ( -e $output_file ) {
+        $redis->quit();
+        $redis_search->quit();
+        $redis_config->quit();
         return ( 500, $id, $name, "The file couldn't be moved to your content folder!" );
     }
 
@@ -213,29 +230,48 @@ sub download_url ( $url, $ua ) {
 
     # Download to a temp folder
     die "Not a proper URL" unless $url;
-    $logger->info("Downloading URL $url...This will take some time.");
+    my $safe_url = validate_outbound_url($url);
+    $logger->info("Downloading URL $safe_url...This will take some time.");
 
-    # Download the URL, with 5 maximum redirects and unlimited response size.
+    # Configure timeouts and disable automatic redirects so every redirect hop is validated against SSRF
+    $ua->connect_timeout(15) unless $ua->connect_timeout;
+    $ua->inactivity_timeout(60) unless $ua->inactivity_timeout;
+    $ua->max_response_size(0)->max_redirects(0);
+
+    # Download the URL, manually following up to 5 validated redirects.
     my $filename = "Not_an_archive";
     my ( $tx, $content_disp, $content_type );
 
     my $attempts = 0;
 
     while ( !$content_disp && $attempts < 5 ) {
-        $tx           = $ua->max_response_size(0)->max_redirects(5)->get($url);
+        my $current_url = $safe_url;
+        for my $hop ( 0 .. 5 ) {
+            $tx = $ua->get($current_url);
+            my $res = $tx->result;
+            if ( $res->is_redirect ) {
+                die "Too many redirects while downloading URL." if $hop == 5;
+                my $loc = $res->headers->location;
+                die "Redirect response missing Location header." unless defined $loc && length($loc);
+                $current_url = validate_outbound_url( Mojo::URL->new($loc)->to_abs( Mojo::URL->new($current_url) )->to_string );
+                next;
+            }
+            last;
+        }
         $content_disp = $tx->result->headers->content_disposition;
         $content_type = $tx->result->headers->content_type;
 
         unless ($content_disp) {
-            $logger->warn("No valid Content-Disposition header received, waiting and retrying... (attempt $attempts / 5)");
-            $logger->debug( "Result of this attempt: " . $tx->result->body );
+            my $status_summary = ( $tx->result->code // 'N/A' ) . " " . ( $tx->result->message // '' );
+            $logger->warn("No valid Content-Disposition header received, waiting and retrying... (attempt $attempts / 5, HTTP $status_summary)");
             sleep 1;
             $attempts++;
         }
     }
 
     if ( !$content_disp ) {
-        die( "No valid Content-Disposition header received after 5 attempts, aborting. (Last result: " . $tx->result->body . ")" );
+        my $status_summary = ( $tx->result->code // 'N/A' ) . " " . ( $tx->result->message // '' );
+        die("No valid Content-Disposition header received after 5 attempts, aborting. (Last HTTP status: $status_summary)");
     }
 
     my $content_length = $tx->result->headers->content_length;

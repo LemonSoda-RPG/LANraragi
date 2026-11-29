@@ -2,6 +2,8 @@ package LANraragi::Controller::Api::Database;
 use Mojo::Base 'Mojolicious::Controller';
 
 use Redis;
+use Cwd qw(abs_path);
+use File::Basename qw(basename);
 use Mojo::JSON qw(decode_json);
 use File::Temp qw(tempfile);
 
@@ -49,6 +51,17 @@ sub download_backup {
 
     my $info = $job->info;
 
+    if ( ( $info->{task} // '' ) ne 'backup_json' ) {
+        return $self->render(
+            openapi => {
+                operation => "download_backup",
+                success   => 0,
+                error     => "Job is not a backup job"
+            },
+            status => 400
+        );
+    }
+
     if ( $info->{state} ne "finished" ) {
         return $self->render(
             openapi => {
@@ -61,7 +74,7 @@ sub download_backup {
     }
 
     my $result = $info->{result};
-    if ( !$result->{success} || !$result->{path} ) {
+    if ( ref($result) ne 'HASH' || !$result->{success} || !$result->{path} ) {
         return $self->render(
             openapi => {
                 operation => "download_backup",
@@ -73,7 +86,7 @@ sub download_backup {
     }
 
     my $filepath = $result->{path};
-    if ( !-e $filepath ) {
+    if ( !-f $filepath ) {
         return $self->render(
             openapi => {
                 operation => "download_backup",
@@ -84,17 +97,37 @@ sub download_backup {
         );
     }
 
+    # Verify the resolved backup file resides inside LRR's temp directory and matches backup_<id>.json
+    my $resolved_temp = abs_path( get_temp() );
+    my $resolved_file = abs_path($filepath);
+    my $temp_prefix   = defined $resolved_temp ? ( $resolved_temp =~ m{/\z} ? $resolved_temp : "$resolved_temp/" ) : "";
+    my $base_name     = basename($resolved_file // "");
+
+    unless ( defined $resolved_file
+        && $temp_prefix ne ""
+        && index( $resolved_file, $temp_prefix ) == 0
+        && $base_name =~ /\Abackup_\d+\.json\z/ ) {
+        return $self->render(
+            openapi => {
+                operation => "download_backup",
+                success   => 0,
+                error     => "Invalid backup file path"
+            },
+            status => 400
+        );
+    }
+
     # Depending on the requested format, either serve the file directly or read its contents and return as JSON
     if ( $self->req->param('format') && $self->req->param('format') eq 'json' ) {
-        open my $fh, '<', $filepath or die "Cannot read $filepath: $!";
+        open my $fh, '<', $resolved_file or die "Cannot read $resolved_file: $!";
         local $/;
         my $json = <$fh>;
         close $fh;
 
         $self->render( openapi => decode_json($json) );
     } else {
-        my $filename = $result->{filename} || "backup.json";
-        return $self->render_file( filepath => $filepath, filename => $filename );
+        my $filename = basename( $result->{filename} || $base_name );
+        return $self->render_file( filepath => $resolved_file, filename => $filename );
     }
 
 }

@@ -6,9 +6,13 @@ use utf8;
 use Cwd 'abs_path';
 no warnings 'experimental';
 
-use Storable    qw(store);
 use Digest::SHA qw(sha256_hex);
+use Fcntl qw(O_WRONLY O_CREAT O_TRUNC);
+use POSIX qw(:sys_wait_h);
+use Socket qw(getaddrinfo getnameinfo NI_NUMERICHOST AF_INET AF_INET6 inet_pton);
+use Time::HiRes qw(usleep);
 use Mojo::Log;
+use Mojo::URL;
 use Mojo::Util qw(xml_escape);
 use Mojo::IOLoop;
 use Mojo::JSON qw(decode_json);
@@ -35,7 +39,7 @@ use Exporter 'import';
 our @EXPORT_OK = qw(is_image is_archive render_api_response get_tag_with_namespace shasum_str start_shinobu
   split_workload_by_cpu start_minion get_css_list generate_themes_header flat get_bytelength array_difference
   intersect_arrays filter_hash_by_keys exec_with_lock exec_with_lock_pure generate_css_detail get_version
-  get_item_title get_authenticator);
+  get_item_title get_authenticator validate_outbound_url write_pid_file read_pid_file is_pid_alive kill_pid_file);
 
 # Version information
 my $version_info;
@@ -43,7 +47,7 @@ my $version_info;
 # Checks if the provided file is an image.
 # Uses non-capturing groups (?:) to avoid modifying the incoming argument.
 sub is_image {
-    return $_[0] =~ /^.+\.(?:png|jpg|gif|bmp|jpeg|jfif|webp|avif|heif|heic|jxl|)$/i;
+    return $_[0] =~ /^.+\.(?:png|jpg|gif|bmp|jpeg|jfif|webp|avif|heif|heic|jxl)$/i;
 }
 
 # Checks if the provided file is an archive.
@@ -142,11 +146,9 @@ sub start_minion {
         );
         $proc->kill_on_destroy(0);
 
-        # Freeze the process object in the PID file
-        store \$proc, get_temp() . "/minion.pid";
-        open( my $fh, ">", get_temp() . "/minion.pid-s6" );
-        print $fh $proc->pid;
-        close($fh);
+        # Store plain-text PID instead of serializing a Proc::Simple object
+        write_pid_file( get_temp() . "/minion.pid",    $proc->pid );
+        write_pid_file( get_temp() . "/minion.pid-s6", $proc->pid );
         return $proc;
     } else {
         my $proc;
@@ -173,11 +175,9 @@ sub start_shinobu {
 
         $mojo->LRR_LOGGER->debug( "Shinobu Worker new PID is " . $proc->pid );
 
-        # Freeze the process object in the PID file
-        store \$proc, get_temp() . "/shinobu.pid";
-        open( my $fh, ">", get_temp() . "/shinobu.pid-s6" );
-        print $fh $proc->pid;
-        close($fh);
+        # Store plain-text PID instead of serializing a Proc::Simple object
+        write_pid_file( get_temp() . "/shinobu.pid",    $proc->pid );
+        write_pid_file( get_temp() . "/shinobu.pid-s6", $proc->pid );
         return $proc;
     } else {
         my $proc;
@@ -379,9 +379,9 @@ sub filter_hash_by_keys {
 # Automatically cleans up the lock and connection after execution.
 sub exec_with_lock {
 
-    my ( $mojo, $lock_name, $operation, $resource_id, $func ) = @_;
+    my ( $mojo, $lock_name, $operation, $resource_id, $func, $ttl ) = @_;
 
-    my ( $acquired, $response ) = exec_with_lock_pure( [$lock_name], $func );
+    my ( $acquired, $response ) = exec_with_lock_pure( [$lock_name], $func, undef, $ttl );
 
     if ( !$acquired ) {
         $mojo->render(
@@ -400,7 +400,7 @@ sub exec_with_lock {
 }
 
 # TODO: Probably rename to exec_with_lock
-# exec_with_lock_pure( \@lock_names, $func, $redis (optional), $ttl (optional) )
+# exec_with_lock_pure( \@lock_names, $func, $redis (optional), $ttl (optional), $max_retries (optional) )
 # Execute a function under a multi-lock context.
 # Does not implement lock_name sorting,
 # so locks should be passed in a deterministic order to avoid deadlocking.
@@ -410,11 +410,12 @@ sub exec_with_lock {
 # Redis connection is optional; if not supplied, a managed connection will be created.
 sub exec_with_lock_pure {
 
-    my $lock_names = shift;
-    my $func       = shift;
-    my $redis      = shift;
-    my $ttl        = shift // 10;
-    my $own_redis  = 0;
+    my $lock_names  = shift;
+    my $func        = shift;
+    my $redis       = shift;
+    my $ttl         = shift // 10;
+    my $max_retries = shift // 3;
+    my $own_redis   = 0;
 
     die "Lock name list cannot be empty" unless scalar(@$lock_names);
 
@@ -435,33 +436,43 @@ LUA
         $own_redis = 1;
     }
 
-    # try to acquire all locks, or release all if any lock cannot be acquired.
+    # try to acquire all locks, with brief jittered retries on contention
     my @lock_name_stack = ();
-    foreach my $lock_name (@$lock_names) {
-        my $token = sha256_hex( $lock_name . ":" . $$ . ":" . time() . ":" . rand() );
-        my $lock  = eval { $redis->set( $lock_name, $token, 'NX', 'EX', $ttl ) };
-        if ( my $acquire_error = $@ ) {
+    my $redis_failed    = 0;
+    for my $attempt ( 0 .. $max_retries ) {
+        @lock_name_stack = ();
+        $redis_failed    = 0;
 
-            # If a lock acquisition failure happens, then a problem has occurred with Redis.
-            get_logger( "Concurrency", "lanraragi" )->error("Failed to acquire lock $lock_name: $acquire_error");
-            last;
+        foreach my $lock_name (@$lock_names) {
+            my $token = sha256_hex( $lock_name . ":" . $$ . ":" . time() . ":" . rand() );
+            my $lock  = eval { $redis->set( $lock_name, $token, 'NX', 'EX', $ttl ) };
+            if ( my $acquire_error = $@ ) {
+
+                # If a lock acquisition failure happens, then a problem has occurred with Redis.
+                get_logger( "Concurrency", "lanraragi" )->error("Failed to acquire lock $lock_name: $acquire_error");
+                $redis_failed = 1;
+                last;
+            }
+            last unless $lock;
+            push( @lock_name_stack, [ $lock_name, $token ] );
         }
-        last unless $lock;
-        push( @lock_name_stack, [ $lock_name, $token ] );
-    }
 
-    # if a single lock fails to acquire, stop trying for the rest, and
-    # go release all previously acquired locks in the reverse order.
-    unless ( scalar(@lock_name_stack) == scalar(@$lock_names) ) {
+        last if scalar(@lock_name_stack) == scalar(@$lock_names);
+
+        # Release any partially acquired locks before retrying or giving up
         while (@lock_name_stack) {
             my ( $lock_name, $token ) = @{ pop(@lock_name_stack) };
-
-            # This should be best effort release, but if failure happens,
-            # then continue releasing remaining locks and let TTL take over.
             my $release_error = eval { $redis->eval( $release_lua, 1, $lock_name, $token ); 1 } ? undef : $@;
             get_logger( "Concurrency", "lanraragi" )->error("Failed to release lock ($lock_name): $release_error")
               if $release_error;
         }
+
+        last if $redis_failed || $attempt == $max_retries;
+        usleep( int( ( 30 + rand(50) ) * 1000 ) );
+    }
+
+    # if a single lock fails to acquire after retries, close managed connection and return failure
+    unless ( scalar(@lock_name_stack) == scalar(@$lock_names) ) {
         if ($own_redis) {
             my $close_error = eval { $redis->quit(); 1 } ? undef : $@;
             get_logger( "Concurrency", "lanraragi" )->error("Failed to close Redis connection: $close_error") if $close_error;
@@ -514,6 +525,146 @@ sub get_authenticator {
         },
     );
     return $authenticator;
+}
+
+# Write a plain-text integer PID file (0600 on Unix) instead of Storable serialization.
+sub write_pid_file {
+    my ( $file, $pid ) = @_;
+    return unless defined $file && defined $pid && $pid =~ /\A(\d+)\z/;
+
+    if (IS_UNIX) {
+        sysopen( my $fh, $file, O_WRONLY | O_CREAT | O_TRUNC, 0600 ) or return;
+        print $fh $1;
+        close($fh);
+    } else {
+        open( my $fh, ">", $file ) or return;
+        print $fh $1;
+        close($fh);
+    }
+    return 1;
+}
+
+# Read a plain-text integer PID file. Returns positive integer PID or undef.
+sub read_pid_file {
+    my ($file) = @_;
+    return undef unless defined $file && -f $file;
+
+    open( my $fh, "<", $file ) or return undef;
+    my $raw = <$fh>;
+    close($fh);
+
+    return undef unless defined $raw;
+    $raw =~ s/\s+//g;
+    return ( $raw =~ /\A([1-9]\d*)\z/ ) ? int($1) : undef;
+}
+
+# Check whether a Unix PID is alive (reaping zombie child if applicable).
+sub is_pid_alive {
+    my ($pid) = @_;
+    return 0 unless defined $pid && $pid =~ /\A[1-9]\d*\z/;
+    waitpid( $pid, WNOHANG ) if IS_UNIX;
+    return kill( 0, $pid ) ? 1 : 0;
+}
+
+# Terminate the process stored in a plain-text PID file and remove the file.
+sub kill_pid_file {
+    my ($file) = @_;
+    my $pid = read_pid_file($file);
+    if ( defined $pid ) {
+        kill( 'TERM', $pid );
+        unlink($file);
+        return $pid;
+    }
+    unlink($file) if defined $file && -e $file;
+    return undef;
+}
+
+sub _is_forbidden_ipv4 {
+    my ( $v4_bytes, $allow_private ) = @_;
+    my ( $a, $b, $c, $d ) = unpack( 'C4', $v4_bytes );
+
+    # Always block unspecified, loopback, and link-local/cloud metadata ranges
+    return 1 if $a == 0 || $a == 127 || ( $a == 169 && $b == 254 );
+
+    unless ($allow_private) {
+        return 1 if $a == 10;
+        return 1 if $a == 172 && $b >= 16 && $b <= 31;
+        return 1 if $a == 192 && $b == 168;
+        return 1 if $a == 100 && $b >= 64 && $b <= 127;    # CGNAT
+        return 1 if $a >= 224;                             # Multicast/reserved
+    }
+    return 0;
+}
+
+sub _is_forbidden_ip {
+    my ( $ip, $allow_private ) = @_;
+    return 1 unless defined $ip && length($ip);
+
+    # Strip IPv6 zone identifier if present
+    $ip =~ s/%.*$//;
+
+    if ( my $v4 = inet_pton( AF_INET, $ip ) ) {
+        return _is_forbidden_ipv4( $v4, $allow_private );
+    }
+
+    if ( my $v6 = inet_pton( AF_INET6, $ip ) ) {
+
+        # IPv4-mapped IPv6 address (::ffff:a.b.c.d)
+        if ( substr( $v6, 0, 12 ) eq ( "\x00" x 10 . "\xff\xff" ) ) {
+            return _is_forbidden_ipv4( substr( $v6, 12, 4 ), $allow_private );
+        }
+
+        # Unspecified (::) and loopback (::1)
+        return 1 if $v6 eq ( "\x00" x 16 ) || $v6 eq ( "\x00" x 15 . "\x01" );
+
+        my $b0 = ord( substr( $v6, 0, 1 ) );
+        my $b1 = ord( substr( $v6, 1, 1 ) );
+
+        # Link-local fe80::/10
+        return 1 if $b0 == 0xfe && ( $b1 & 0xc0 ) == 0x80;
+
+        unless ($allow_private) {
+            return 1 if ( $b0 & 0xfe ) == 0xfc;    # Unique local fc00::/7
+            return 1 if $b0 == 0xff;               # Multicast ff00::/8
+        }
+        return 0;
+    }
+
+    return 1;
+}
+
+# Validate an outbound HTTP(S) URL against SSRF (scheme + resolved IP checks).
+# Dies with a descriptive error if invalid or blocked.
+# Set LRR_ALLOW_PRIVATE_URLS=1 to permit RFC1918/ULA LAN hosts (loopback/metadata stay blocked).
+sub validate_outbound_url {
+    my ($url_str) = @_;
+    die "Invalid URL.\n" unless defined $url_str && length($url_str);
+
+    my $u      = Mojo::URL->new($url_str);
+    my $scheme = lc( $u->scheme // '' );
+    die "Unsupported URL scheme '$scheme' (only http and https are allowed).\n"
+      unless $scheme eq 'http' || $scheme eq 'https';
+
+    my $host = $u->host;
+    die "URL is missing a host.\n" unless defined $host && length($host);
+
+    # Strip brackets around literal IPv6 hosts
+    $host =~ s/^\[(.*)\]$/$1/;
+
+    my $allow_private = $ENV{LRR_ALLOW_PRIVATE_URLS} ? 1 : 0;
+
+    my ( $err, @res ) = getaddrinfo( $host, undef, {} );
+    die "Could not resolve host '$host': $err\n" if $err || !@res;
+
+    for my $ai (@res) {
+        my ( $nerr, $ip ) = getnameinfo( $ai->{addr}, NI_NUMERICHOST );
+        die "Could not inspect resolved address for host '$host'.\n" if $nerr || !defined $ip;
+        if ( _is_forbidden_ip( $ip, $allow_private ) ) {
+            die "Blocked outbound request to restricted address ($host -> $ip).\n";
+        }
+    }
+
+    return $u->to_string;
 }
 
 1;

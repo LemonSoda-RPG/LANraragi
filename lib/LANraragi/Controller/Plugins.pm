@@ -7,7 +7,8 @@ use experimental 'try';
 use Redis;
 use Encode;
 use Mojo::JSON qw(encode_json);
-use Cwd;
+use Mojo::Util qw(xml_escape);
+use Cwd qw(getcwd abs_path);
 
 use LANraragi::Utils::Generic qw(generate_themes_header);
 use LANraragi::Utils::Plugins qw(get_plugins get_plugin_parameters is_plugin_enabled);
@@ -173,13 +174,26 @@ sub process_upload {
     my $self = shift;
 
     #Receive uploaded file.
-    my $file     = $self->req->upload('file');
-    my $filename = $file->filename;
+    my $file = $self->req->upload('file');
+    if ( !defined $file ) {
+        $self->render(
+            json => {
+                operation => "upload_plugin",
+                name      => "",
+                success   => 0,
+                error     => "No file uploaded."
+            },
+            status => 400
+        );
+        return;
+    }
 
-    my $logger = get_logger( "Plugin Upload", "lanraragi" );
+    my $filename = $file->filename // "";
+    my $logger   = get_logger( "Plugin Upload", "lanraragi" );
 
-    #Check if this is a Perl package ("xx.pm")
-    if ( $filename =~ /^.+\.(?:pm)$/ ) {
+    # Strictly validate Perl module filename to prevent path traversal and class name injection
+    if ( $filename =~ /\A([A-Za-z0-9_-]+)\.pm\z/ ) {
+        my $module_name = $1;
 
         #Check plugin type
         my $filetext   = $file->slurp;
@@ -194,21 +208,36 @@ sub process_upload {
             $self->render(
                 json => {
                     operation => "upload_plugin",
-                    name      => $file->filename,
+                    name      => $filename,
                     success   => 0,
-                    error     => $errormess
+                    error     => xml_escape($errormess)
                 }
             );
 
             return;
         }
 
-        my $dir = getcwd() . ("/lib/LANraragi/Plugin/Sideloaded/");
+        my $dir = getcwd() . "/lib/LANraragi/Plugin/Sideloaded";
         unless ( -e $dir ) {
             mkdir $dir;
         }
 
-        my $output_file = $dir . $filename;
+        my $resolved_dir = abs_path($dir);
+        if ( !defined $resolved_dir || !-d $resolved_dir ) {
+            $logger->error("Sideloaded plugin directory is not accessible: $dir");
+            $self->render(
+                json => {
+                    operation => "upload_plugin",
+                    name      => $filename,
+                    success   => 0,
+                    error     => "Plugin destination directory is unavailable."
+                },
+                status => 500
+            );
+            return;
+        }
+
+        my $output_file = "$resolved_dir/$module_name.pm";
 
         $logger->info("Uploading new plugin $filename to $output_file ...");
 
@@ -222,32 +251,51 @@ sub process_upload {
 
         $file->move_to($output_file);
 
+        # Verify canonical file path remains inside Sideloaded directory
+        my $resolved_output = abs_path($output_file);
+        my $dir_prefix      = $resolved_dir =~ m{/\z} ? $resolved_dir : "$resolved_dir/";
+        if ( !defined $resolved_output || index( $resolved_output, $dir_prefix ) != 0 ) {
+            unlink($output_file) if -e $output_file;
+            $logger->error("Rejected plugin upload escaping Sideloaded directory: $filename");
+            $self->render(
+                json => {
+                    operation => "upload_plugin",
+                    name      => $filename,
+                    success   => 0,
+                    error     => "Invalid plugin filename."
+                },
+                status => 400
+            );
+            return;
+        }
+
         #Load the plugin dynamically.
-        my $pluginclass = "LANraragi::Plugin::${plugintype}::" . substr( $filename, 0, -3 );
+        my $pluginclass = "LANraragi::Plugin::${plugintype}::${module_name}";
 
         #Per Module::Pluggable rules, the plugin class matches the filename
         eval {
             #@INC is not refreshed mid-execution, so we use the full filepath
-            require $output_file;
+            require $resolved_output;
             $pluginclass->plugin_info();
         };
 
         if ($@) {
+            my $err = $@;
             $logger->error("Could not instantiate plugin at namespace $pluginclass!");
-            $logger->error($@);
+            $logger->error($err);
 
             # Cleanup this shameful attempt
-            unlink($output_file);
-            delete( $INC{$output_file} );
+            unlink($resolved_output);
+            delete( $INC{$resolved_output} );
 
             $self->render(
                 json => {
                     operation => "upload_plugin",
-                    name      => $file->filename,
+                    name      => $filename,
                     success   => 0,
-                    error     => "Could not load namespace $pluginclass! "
+                    error     => "Could not load namespace " . xml_escape($pluginclass) . "! "
                       . "Your Plugin might not be compiling properly. <br/>"
-                      . "Here's an error log: <pre>$@</pre>"
+                      . "Here's an error log: <pre>" . xml_escape($err) . "</pre>"
                 }
             );
 
@@ -270,9 +318,9 @@ sub process_upload {
         $self->render(
             json => {
                 operation => "upload_plugin",
-                name      => $file->filename,
+                name      => $filename,
                 success   => 0,
-                error     => "This file isn't a plugin - " . "Please upload a Perl Module (.pm) file."
+                error     => "This file isn't a valid plugin - Please upload a Perl Module (.pm) file with a safe filename."
             }
         );
     }

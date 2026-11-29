@@ -5,6 +5,7 @@ use LANraragi::Utils::Generic  qw(generate_themes_header generate_css_detail get
 use LANraragi::Utils::String   qw(trim trim_CRLF);
 use LANraragi::Utils::Database qw(save_computed_tagrules);
 use LANraragi::Utils::Tags     qw(tags_rules_to_array replace_CRLF restore_CRLF);
+use LANraragi::Model::Server   qw(set_restart_pending);
 use Mojo::JSON                 qw(encode_json);
 use LANraragi::Utils::Redis    qw(redis_encode);
 
@@ -136,6 +137,16 @@ sub save_config {
     #Did all the checks pass ?
     if ($success) {
 
+        # Detect changes to boot-time settings that require a server restart to take effect
+        my $needs_restart = 0;
+        for my $boot_key (qw(nofunmode enablecors enablemetrics disableopenapi)) {
+            my $old_val = $redis->hget( "LRR_CONFIG", $boot_key ) // '0';
+            if ( $old_val ne $confhash{$boot_key} ) {
+                $needs_restart = 1;
+                last;
+            }
+        }
+
         $redis->watch("LRR_CONFIG");
         $redis->multi;
 
@@ -151,11 +162,16 @@ sub save_config {
             }
 
             # For all keys of the hash, add them to the redis config hash with the matching keys.
-            $self->LRR_LOGGER->debug( "Saving $key with value " . $value );
+            my $log_value = ( $key eq 'apikey' || $key eq 'password' ) ? '[REDACTED]' : $value;
+            $self->LRR_LOGGER->debug( "Saving $key with value " . $log_value );
             $redis->hset( "LRR_CONFIG", $key, $value );
         }
 
         $redis->exec;
+
+        if ($needs_restart) {
+            set_restart_pending($redis);
+        }
     }
 
     $redis->quit;

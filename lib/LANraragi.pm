@@ -7,13 +7,14 @@ use open ':std', ':encoding(UTF-8)';
 use Mojo::Base 'Mojolicious';
 use Mojo::File;
 use Mojo::JSON;
-use Storable;
+use Digest::SHA qw(sha256_hex);
+use Fcntl qw(O_WRONLY O_CREAT O_TRUNC);
 use Sys::Hostname;
 use Config;
 use URI::Escape;
 use Time::HiRes qw(gettimeofday);
 
-use LANraragi::Utils::Generic    qw(start_shinobu start_minion get_version);
+use LANraragi::Utils::Generic    qw(start_shinobu start_minion get_version kill_pid_file);
 use LANraragi::Utils::Logging    qw(get_logger get_logdir);
 use LANraragi::Utils::Plugins    qw(get_plugins);
 use LANraragi::Utils::TempFolder qw(get_temp);
@@ -55,11 +56,19 @@ sub startup {
     my $secretfile_path = get_temp . "/oshino";
     if ( -e $secretfile_path ) {
         $secret = Mojo::File->new($secretfile_path)->slurp;
+        chmod 0600, $secretfile_path if IS_UNIX;
     } else {
 
-        # Generate a random string as the secret and store it in a file
-        $secret .= sprintf( "%x", rand 16 ) for 1 .. 8;
-        Mojo::File->new($secretfile_path)->spew($secret);
+        # Generate a 256-bit cryptographically strong secret and store it with restricted permissions
+        $secret = _generate_session_secret();
+        if (IS_UNIX) {
+            sysopen( my $sfh, $secretfile_path, O_WRONLY | O_CREAT | O_TRUNC, 0600 )
+              or die "Unable to create secret file '$secretfile_path': $!";
+            print $sfh $secret;
+            close($sfh);
+        } else {
+            Mojo::File->new($secretfile_path)->spew($secret);
+        }
     }
 
     # Use the hostname alongside the random secret
@@ -96,7 +105,11 @@ sub startup {
     $self->helper( LRR_BASEURL => sub { return $prefix } );
 
     #Check if a Redis server is running on the provided address/port
-    eval { $self->LRR_CONF->get_redis->ping(); };
+    eval {
+        my $r = $self->LRR_CONF->get_redis;
+        $r->ping();
+        $r->quit();
+    };
     if ($@) {
         say "(╯・_>・）╯︵ ┻━┻";
         say "It appears your Redis database is currently not running.";
@@ -108,7 +121,11 @@ sub startup {
     # Where Redis lets us send commands but doesn't necessarily reply to them properly.
     # (https://github.com/redis/redis/issues/4624)
     while (1) {
-        eval { $self->LRR_CONF->get_redis->keys('*') };
+        eval {
+            my $r = $self->LRR_CONF->get_redis;
+            $r->keys('*');
+            $r->quit();
+        };
 
         last unless ($@);
 
@@ -124,9 +141,14 @@ sub startup {
     LANraragi::Utils::I18NInitializer::initialize($self);
 
     # Check old settings and migrate them if needed
-    if ( $self->LRR_CONF->get_redis->keys('LRR_*') ) {
-        say "Migrating old settings to new format...";
-        migrate_old_settings($self);
+    {
+        my $r_mig = $self->LRR_CONF->get_redis;
+        my @old_keys = $r_mig->keys('LRR_*');
+        $r_mig->quit();
+        if (@old_keys) {
+            say "Migrating old settings to new format...";
+            migrate_old_settings($self);
+        }
     }
 
     if ( $self->LRR_CONF->enable_devmode ) {
@@ -315,18 +337,28 @@ sub startup {
     $self->LRR_LOGGER->info("Routing done! Ready to receive requests.");
 }
 
+sub _generate_session_secret {
+    if ( IS_UNIX && open( my $urand, '<:raw', '/dev/urandom' ) ) {
+        my $bytes = "";
+        my $read  = read( $urand, $bytes, 32 );
+        close($urand);
+        return unpack( 'H*', $bytes ) if defined $read && $read == 32;
+    }
+
+    my $bytes = eval { require Crypt::URandom; Crypt::URandom::urandom(32) };
+    return unpack( 'H*', $bytes ) if defined $bytes && length($bytes) == 32;
+
+    my ( $s, $us ) = gettimeofday();
+    my $entropy = join( ':', $s, $us, $$, hostname(), map { rand() } 1 .. 16 );
+    return sha256_hex($entropy);
+}
+
 sub shutdown_from_pid {
     my $file = shift;
 
-    if ( -e $file && eval { retrieve($file); } ) {
-
-        # Deserialize process
-        my $oldproc = ${ retrieve($file) };
-        my $pid     = $oldproc->pid;
-
-        say "Killing process $pid from $file";
-        $oldproc->kill();
-        unlink($file);
+    if ( -e $file ) {
+        my $pid = kill_pid_file($file);
+        say "Killing process $pid from $file" if defined $pid;
     }
 }
 
@@ -354,6 +386,7 @@ sub migrate_old_settings {
         $redis->move( $key, $config_db );
     }
 
+    $redis->quit();
 }
 
 1;

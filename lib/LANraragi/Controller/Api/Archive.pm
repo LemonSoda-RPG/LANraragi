@@ -129,11 +129,19 @@ sub create_archive {
         );
     }
 
-    # checksum verification stage.
+    # checksum verification stage (stream from file asset to avoid slurping huge uploads into RAM).
     if ($expected_checksum) {
-        my $file_content    = $upload->slurp;
-        my $actual_checksum = sha1_hex($file_content);
-        if ( $expected_checksum ne $actual_checksum ) {
+        my $sha   = Digest::SHA->new(1);
+        my $asset = $upload->asset;
+        if ( $asset->is_file ) {
+            open( my $fh, '<:raw', $asset->path ) or die "Cannot open uploaded asset for checksum: $!";
+            $sha->addfile($fh);
+            close($fh);
+        } else {
+            $sha->add( $asset->slurp );
+        }
+        my $actual_checksum = $sha->hexdigest;
+        if ( lc($expected_checksum) ne lc($actual_checksum) ) {
             return $self->render(
                 openapi => {
                     operation => "upload",
@@ -146,6 +154,7 @@ sub create_archive {
     }
 
     my $filename   = encode_utf8( $upload->filename );
+    $filename =~ s/\x00//g;
     my $uploadMime = $upload->headers->content_type;
 
     return unless exec_with_lock(
@@ -173,10 +182,11 @@ sub create_archive {
                 );
             }
 
-            # Move file to a temp folder (not the default LRR one)
-            my $tempdir = tempdir();
+            # Move file to a temp folder (not the default LRR one), cleaned up automatically after processing
+            my $tempdir = tempdir( CLEANUP => 1 );
 
             my ( $fn, $path, $ext ) = fileparse( $filename, qr/\.[^.]*/ );
+            $fn =~ s@[\\/:\x00]+@@g;
             my $byte_limit = LANraragi::Model::Config->enable_cryptofs ? 143 : 255;
 
             $filename = $fn;
@@ -242,7 +252,8 @@ sub create_archive {
                 },
                 status => 200
             );
-        }
+        },
+        120
     );
 }
 
@@ -440,33 +451,43 @@ sub update_progress {
     my $page = $self->stash('page') || 0;
     my $time = time();
 
-    # Undocumented parameter to force progress update
+    # Undocumented parameter to force progress update (requires auth)
     my $force = $self->req->param('force') || 0;
-
-    my $redis     = $self->LRR_CONF->get_redis;
-    my $redis_cfg = $self->LRR_CONF->get_redis_config;
-    my $pagecount = $redis->hget( $id, "pagecount" );
+    if ( $force && !is_logged_in_api($self) ) {
+        return $self->render(
+            openapi => {
+                operation => "update_progress",
+                error     => "Forcing progress updates requires authentication.",
+                success   => 0
+            },
+            status => 401
+        );
+    }
 
     if ( LANraragi::Model::Config->enable_localprogress && !LANraragi::Model::Config->enable_authprogress ) {
         render_api_response( $self, "update_progress", "Server-side Progress Tracking is disabled on this instance." );
-        $redis->quit();
-        $redis_cfg->quit();
         return;
     }
+
+    my $redis = $self->LRR_CONF->get_redis;
+    unless ( $redis->exists($id) ) {
+        $redis->quit();
+        render_api_response( $self, "update_progress", "This ID doesn't exist on the server." );
+        return;
+    }
+
+    my $pagecount = $redis->hget( $id, "pagecount" );
+    $redis->quit();
 
     # This relies on pagecount, so you can't update progress for archives that don't have a valid pagecount recorded yet.
     unless ( $pagecount || $force ) {
         render_api_response( $self, "update_progress", "Archive doesn't have a total page count recorded yet." );
-        $redis->quit();
-        $redis_cfg->quit();
         return;
     }
 
     # Safety-check the given page value.
     unless ( $force || ( looks_like_number($page) && $page > 0 && $page <= $pagecount ) ) {
         render_api_response( $self, "update_progress", "Invalid progress value." );
-        $redis->quit();
-        $redis_cfg->quit();
         return;
     }
 
@@ -476,21 +497,25 @@ sub update_progress {
         "update_progress",
         $id,
         sub {
+            my $r     = $self->LRR_CONF->get_redis;
+            my $r_cfg = $self->LRR_CONF->get_redis_config;
+
+            my $was_new = $r->hget( $id, "isnew" );
 
             # Just set the progress value.
-            $redis->hset( $id, "progress",     $page );
-            $redis->hset( $id, "lastreadtime", $time );
-            $redis->quit();
+            $r->hset( $id, "progress",     $page );
+            $r->hset( $id, "lastreadtime", $time );
+            $r->quit();
 
-            # Opening an archive is what "new" means being over, and until this
-            # ran the listing kept reporting it as unread and unused. set_isnew
-            # also drops the cached listing, which still carried the old progress
-            # and the old flag.
-            set_isnew( $id, "false" );
+            # Only clear "new" (and bust search/listing caches) when the archive was actually marked new.
+            # Avoids triggering a full LRR_SEARCHCACHE + LRR_ARCHIVEJSON:* invalidation storm on every page turn.
+            if ( defined $was_new && ( $was_new eq "true" || $was_new eq "1" ) ) {
+                set_isnew( $id, "false" );
+            }
 
             # Update total pages read statistic
-            $redis_cfg->incr("LRR_TOTALPAGESTAT");
-            $redis_cfg->quit();
+            $r_cfg->incr("LRR_TOTALPAGESTAT");
+            $r_cfg->quit();
 
             $self->render(
                 openapi => {
