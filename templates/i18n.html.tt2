@@ -56,6 +56,15 @@ I18N.CategoryPredicateTitle = "[% c.lh("Writing a Predicate") %]";
 I18N.BookmarkLinkError = "[% c.lh("Error linking bookmark button:") %]";
 I18N.BookmarkUnlinkError = "[% c.lh("Error unlinking bookmark button:") %]";
 I18N.GetBookmarkError = "[% c.lh("Error getting bookmark category:") %]";
+I18N.CategoryPin = "[% c.lh("Pin") %]";
+I18N.CategoryUnpin = "[% c.lh("Unpin") %]";
+I18N.CategoryPinError = "[% c.lh("Error updating category pin:") %]";
+I18N.CategorySetBookmark = "[% c.lh("Set as Bookmark") %]";
+I18N.CategoryRemoveBookmark = "[% c.lh("Remove Bookmark") %]";
+I18N.CategoryPinned = "[% c.lh("Category pinned!") %]";
+I18N.CategoryUnpinned = "[% c.lh("Category unpinned!") %]";
+I18N.BookmarkLinked = "[% c.lh("Bookmark category set!") %]";
+I18N.BookmarkUnlinked = "[% c.lh("Bookmark category removed!") %]";
 
 I18N.StatusNew = "[% c.lh("New archive") %]";
 I18N.StatusRead = "[% c.lh("Archive read") %]";
@@ -200,6 +209,8 @@ I18N.GoToPage = "[% c.lh("Go to page:") %]";
 I18N.StampName = "[% c.lh("Enter Stamp name:") %]"
 I18N.StampPlaceholder = "[% c.lh("Stamp name") %]"
 I18N.StampError = "[% c.lh("Error setting up the Stamp") %]"
+I18N.OpenInNewTab = "[% c.lh("Open in New Tab") %]"
+I18N.SaveImage = "[% c.lh("Save image") %]"
 
 I18N.ScriptRunning = "[% c.lh("A script is already running.") %]";
 I18N.ScriptRunningDesc = "[% c.lh("Please wait for it to finish before starting a new one.") %]";

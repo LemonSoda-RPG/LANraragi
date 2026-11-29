@@ -19,6 +19,7 @@ let debugMode = false;
 export let pageSize = 100;
 export let isMultiSelectMode = false;
 export let selectedArchives = new Set();
+export const catList = [];
 
 const CAROUSEL_RETRY_DELAY_MS = 1500;
 const CAROUSEL_MAX_RETRIES = 10;
@@ -350,7 +351,7 @@ export function loadTagSuggestions() {
             });
 
             // Setup awesomplete for the tag search bar
-            new Awesomplete("#search-input", {
+            const tagSuggestions = new Awesomplete("#search-input", {
                 list: data,
                 data(tag) {
                     // Format tag objects from the API into a format awesomplete likes.
@@ -373,6 +374,14 @@ export function loadTagSuggestions() {
                     const before = this.input.value.match(/^.*(,|-)\s*-*|/)[0];
                     this.input.value = `${before + text}$, `;
                 },
+            });
+
+            // Apply highlighted suggestion when tab press is detected
+            $("#search-input").on("keydown.tab-select", (e) => {
+                if (e.key !== "Tab" || e.shiftKey) return;
+                if (!tagSuggestions.opened || !tagSuggestions.selected) return;
+                e.preventDefault();
+                tagSuggestions.select();
             });
         },
     );
@@ -451,7 +460,10 @@ export function updateCarousel(e) {
 
     // Hit a different API endpoint depending on the requested localStorage carousel type
     let endpoint;
+
+    // Build one general filter, and one for On Deck
     const filter = IndexTable.currentSearch ? `&filter=${IndexTable.currentSearch}` : "";
+    const onDeckFilter = `&filter=lastread:>0${IndexTable.currentSearch ? `, ${IndexTable.currentSearch}` : ""}`;
 
     // See LANraragi::Controller::Api::Search::handle_databases
     const isBuiltinSelector = selectedCategory === "NEW_ONLY" || selectedCategory === "UNTAGGED_ONLY";
@@ -486,7 +498,7 @@ export function updateCarousel(e) {
             $("#carousel-icon")[0].classList = "fas fa-book-reader";
             $("#carousel-title").text(I18N.CarouselOnDeck);
             // hidecompleted always true here by design
-            endpoint = `/api/search?sortby=lastread&hidecompleted=true${filter}${groupTanks}${untaggedOnly}${newOnly}`;
+            endpoint = `/api/search?sortby=lastread&hidecompleted=true${onDeckFilter}${groupTanks}${untaggedOnly}${newOnly}`;
             break;
         default:
             $("#carousel-icon")[0].classList = "fas fa-pastafarianism";
@@ -1096,14 +1108,12 @@ export function toggleCategory(button) {
     const categoryId = button.id;
     if (selectedCategory === categoryId) {
         button.classList.remove("toggled");
-        selectedCategory = "";
+        clearCategoryFilter();
     } else {
         selectedCategory = categoryId;
         button.classList.add("toggled");
+        IndexTable.doSearch();
     }
-
-    // Trigger search
-    IndexTable.doSearch();
 }
 
 /**
@@ -1137,22 +1147,17 @@ export function loadCategories() {
                 catName = LRR.encodeHTML(catName);
 
                 const div = `<div style='display:inline-block'>
-                    <input class='favtag-btn ${((category.id === selectedCategory) ? "toggled" : "")}' 
-                            type='button' id='${category.id}' value='${catName}' 
+                    <input class='favtag-btn category-context-menu ${((category.id === selectedCategory) ? "toggled" : "")}'
+                            type='button' id='${category.id}' value='${catName}'
                             onclick='window.Index.toggleCategory(this)' title='${I18N.CategoryDesc}'/>
                 </div>`;
-
-                // Take this opportunity to update the bookmark
-                if (category.id === localStorage.getItem("bookmarkCategoryId")) {
-                    localStorage.setItem("bookmarkedArchives", JSON.stringify(category.archives));
-                }
 
                 html += div;
             }
 
             // If more than 10 categories, the rest goes into a dropdown
             if (data.length > 10) {
-                html += `<select id="catdropdown" class="favtag-btn">
+                html += `<select id="catdropdown" class="favtag-btn category-context-menu">
                             <option selected disabled>...</option>`;
 
                 for (let i = 10; i < data.length; i++) {
@@ -1167,10 +1172,36 @@ export function loadCategories() {
 
             $("#category-container").html(html);
 
+            catList.length = 0;
+            for (let i = 0; i < data.length; i++) {
+                const category = data[i];
+                catList.push({ name: category.name, id: category.id, pinned: category.pinned, search: category.search });
+            }
+
+            refreshBookmarkedArchives(data);
+
             // Add a listener on dropdown selection
             $("#catdropdown").on("change", () => toggleCategory($("#catdropdown")[0].selectedOptions[0]));
         },
     );
+}
+
+function refreshBookmarkedArchives(categories) {
+    const bookmarkCategoryId = localStorage.getItem("bookmarkCategoryId");
+    if (!bookmarkCategoryId) { return; }
+
+    const bookmarked = categories.find((category) => category.id === bookmarkCategoryId);
+    if (bookmarked) {
+        localStorage.setItem("bookmarkedArchives", JSON.stringify(bookmarked.archives));
+    }
+}
+
+/**
+ * Clear active category filter and redo the search
+ */
+export function clearCategoryFilter() {
+    selectedCategory = "";
+    IndexTable.doSearch();
 }
 
 // #endregion

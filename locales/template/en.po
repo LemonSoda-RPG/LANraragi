@@ -273,10 +273,9 @@ msgstr "If enabled, LANraragi will cutoff archive filenames to 143 bytes, which 
 msgid "Exclude files in Archives"
 msgstr "Exclude files in Archives"
 
-msgid "Regular expression matched against the path of each image inside an archive. Matching images are not shown as pages."
-msgstr "Regular expression matched against the path of each image inside an archive. Matching images are not shown as pages."
-msgid "Regular expression matched against the path of each image inside an Archive. Images that match will not be shown in the Reader.""
-msgstr "Regular expression matched against the path of each image inside an Archive. Images that match will not be shown in the Reader.""
+msgid "Regular expression matched against the path of each image inside an Archive. Images that match will not be shown in the Reader."
+msgstr "Regular expression matched against the path of each image inside an Archive. Images that match will not be shown in the Reader."
+
 msgid "Leave empty to show all images."
 msgstr "Leave empty to show all images."
 
@@ -705,6 +704,9 @@ msgstr "Read Archive"
 
 msgid "Return to Library"
 msgstr "Return to Library"
+
+msgid "Tankoubons contain all of their Archives' tags by default. You can add custom additional tags here."
+msgstr "Tankoubons contain all of their Archives' tags by default. You can add custom additional tags here."
 
 # ------End of Edit.html.tt2------
 
@@ -1490,6 +1492,33 @@ msgstr "Category deleted!"
 msgid "Error deleting category"
 msgstr "Error deleting category"
 
+msgid "Pin"
+msgstr "Pin"
+
+msgid "Unpin"
+msgstr "Unpin"
+
+msgid "Error updating category pin:"
+msgstr "Error updating category pin:"
+
+msgid "Set as Bookmark"
+msgstr "Set as Bookmark"
+
+msgid "Remove Bookmark"
+msgstr "Remove Bookmark"
+
+msgid "Category pinned!"
+msgstr "Category pinned!"
+
+msgid "Category unpinned!"
+msgstr "Category unpinned!"
+
+msgid "Bookmark category set!"
+msgstr "Bookmark category set!"
+
+msgid "Bookmark category removed!"
+msgstr "Bookmark category removed!"
+
 msgid "Writing a Predicate"
 msgstr "Writing a Predicate"
 
@@ -1946,6 +1975,12 @@ msgstr "Stamp name"
 
 msgid "Error setting up the Stamp"
 msgstr "Error setting up the Stamp"
+
+msgid "Open in New Tab"
+msgstr "Open in New Tab"
+
+msgid "Save image"
+msgstr "Save image"
 
 # ------End of i18n.html.tt2------
 

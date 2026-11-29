@@ -28,9 +28,6 @@ retry_once() {
 
 cd ./tools
 
-# Manually download modules
-retry_once cpanm --notest ETHER/Net-IDN-Encode-2.501-TRIAL.tar.gz
-
 # Install the LRR dependencies proper
 retry_once cpanm --notest --installdeps . --configure-timeout 300
 

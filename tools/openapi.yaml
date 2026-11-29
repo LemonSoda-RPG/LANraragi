@@ -2767,8 +2767,7 @@ paths:
             **Server-side Progress Tracking** is enabled)  
 
 
-            (Default value is title. If you sort by lastread, IDs that have
-            never been read will be removed from the search.)
+            (Default value is title.)
           schema:
             type: string
         - name: order
@@ -2902,8 +2901,7 @@ paths:
             **Server-side Progress Tracking** is enabled)
 
 
-            (Default value is title. If you sort by lastread, IDs that have
-            never been read will be removed from the search.)
+            (Default value is title.)
           schema:
             type: string
         - name: order
@@ -4399,6 +4397,40 @@ paths:
                   filtered:
                     type: integer
                     description: The amount of archives in the current page.
+        '400':
+          description: Error response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationResponse'
+  /tankoubons/{id}/tags:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID of the Tankoubon desired
+        schema:
+          $ref: '#/components/schemas/TankoubonId'
+    get:
+      security: []
+      operationId: getTankoubonTags
+      x-mojo-to: api-tankoubon#get_tankoubon_tags
+      summary: Get all tags for a Tankoubon
+      description: >-
+         Get the whole list of tags for a Tankoubon (Its own + the ones from included Archives).
+      tags:
+        - tankoubons
+      responses:
+        '200':
+          description: Tankoubon
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tags:
+                    type: string
+                    description: The full list of tags for a Tankoubon.
         '400':
           description: Error response
           content:
