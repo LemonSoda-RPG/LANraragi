@@ -184,6 +184,8 @@ sub get_archive_json ( $redis, $id ) {
 # Uses Redis' MULTI to get an archive JSON for each ID.
 sub get_archive_json_multi (@ids) {
 
+    return () unless @ids;
+
     # Building these JSONs costs ~24s for a full library (measured: the unicode
     # repair in each build_json call is 98% of it), and the result only changes
     # when an archive is added, removed or edited — every one of which already
@@ -247,6 +249,7 @@ sub get_archive_json_multi (@ids) {
         my $arcdata;
 
         if ( $id =~ /^TANK/ ) {
+
             # For tanks, $results[$i] is just the name array from zrangebyscore, not a hash
             # build_tank_json will fetch the full data
             $arcdata = build_tank_json($id);
@@ -288,12 +291,11 @@ sub build_json ( $id, %hash ) {
     my ( $name, $title, $tags, $summary, $file, $isnew, $progress, $pagecount, $lastreadtime, $arcsize, $toc ) =
       @hash{qw(name title tags summary file isnew progress pagecount lastreadtime arcsize toc)};
 
-    $file = create_path($file);
+    # This used to do a filesystem check, but it scales poorly and the Shinobu watcher should normally handle this.
+    # (If Shinobu or DB cleanup detects a file disappeared, it blanks out the filepath field, which is what this check relies on)
+    return unless ( defined($file) && $file );
 
-    # Return undef if the file doesn't exist.
-    unless ( defined($file) && -e $file ) {
-        return;
-    }
+    $file = create_path($file);
 
     # Parameters have been obtained, let's decode them.
     ( $_ = LANraragi::Utils::Redis::redis_decode($_) ) for ( $name, $title, $tags, $summary );
@@ -357,16 +359,16 @@ sub build_tank_json ($id) {
     foreach my $archive_info ( @{ $tank{full_data} } ) {
         push @archive_tag_strings, %$archive_info{tags} // "";
         $aggregate_names .= %$archive_info{title} . ",";
-        $aggregate_isnew     = $aggregate_isnew || (%$archive_info{isnew} eq "true");
+        $aggregate_isnew     = $aggregate_isnew || ( %$archive_info{isnew} eq "true" );
         $aggregate_pagecount = $aggregate_pagecount + %$archive_info{pagecount};
         $aggregate_size      = $aggregate_size + %$archive_info{size};
-        $latest_readtime     = max( $latest_readtime, %$archive_info{lastreadtime} // 0);
+        $latest_readtime     = max( $latest_readtime, %$archive_info{lastreadtime} // 0 );
     }
 
     chop $aggregate_names;
 
     # Get unified tagset using shared function
-    my $tagset = LANraragi::Model::Tankoubon::get_tank_unified_tags( $id, \@archive_tag_strings );
+    my $tagset       = LANraragi::Model::Tankoubon::get_tank_unified_tags( $id, \@archive_tag_strings );
     my $deduped_tags = join( ",", @{ $tagset->{own_tags} }, @{ $tagset->{imputed_tags} } );
 
     my $arcdata = {
@@ -613,9 +615,10 @@ sub update_indexes ( $id, $oldtags, $newtags ) {
     foreach my $tag (@newtags) {
 
         # The following are basic and therefore don't count as "tagged"
-        $has_tags = 1 unless $tag =~ /(artist|parody|series|language|event|group|date_added|timestamp|source):.*/;
+        $has_tags = 1 unless $tag =~ /(artist|parody|series|language|event|group|date_added|timestamp|source|rating):.*/;
 
         unless ($is_tank) {
+
             # If the tag is a source: tag, add it to the URL index
             if ( $tag =~ /source:(.*)/i ) {
                 my $url = trim_url($1);
@@ -729,7 +732,7 @@ sub get_arcsize ( $redis, $id ) {
     return $redis->hget( $id, "arcsize" );
 }
 
-# DEPRECATED - Please use LANraragi::Utils::Redis::redis_decode instead, this function will be removed at some point
+# DEPRECATED - Please use LANraragi::Utils::Redis::redis_encode instead, this function will be removed at some point
 sub redis_encode ($data) {
     return LANraragi::Utils::Redis::redis_encode($data);
 }

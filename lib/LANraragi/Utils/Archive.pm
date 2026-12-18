@@ -23,7 +23,7 @@ use Archive::Libarchive qw( ARCHIVE_OK );
 use Archive::Libarchive::Extract;
 use Archive::Libarchive::Peek;
 use File::Temp qw(tempdir);
-use POSIX qw(strerror);
+use POSIX      qw(strerror);
 use Mojo::DOM;
 use Mojo::URL;
 use Mojo::UserAgent;
@@ -411,7 +411,7 @@ sub expand {
 }
 
 # Returns a list of all the files contained in the given archive with corresponding archive ID.
-sub get_filelist ($archive, $arcid) {
+sub get_filelist ( $archive, $arcid ) {
 
     my $logger = get_logger( "Archive", "lanraragi" );
 
@@ -433,10 +433,11 @@ sub get_filelist ($archive, $arcid) {
     }
 
     if ( is_pdf($archive) ) {
+
         # For pdfs, extraction returns images from 1.jpg to x.jpg, where x is the pdf pagecount.
         $archive = decode_utf8($archive);    # Decode path before passing it to VIPS
-        # This SHOULD only read header data = fast
-        my $pdf = LANraragi::Utils::Vips::vips_image_new_from_file($archive);
+                                             # This SHOULD only read header data = fast
+        my $pdf   = LANraragi::Utils::Vips::vips_image_new_from_file($archive);
         my $pages = LANraragi::Utils::Vips::vips_image_get_n_pages($pdf);
 
         for my $num ( 1 .. $pages ) {
@@ -451,13 +452,16 @@ sub get_filelist ($archive, $arcid) {
 
         my $ret = $r->open_filename( $archive, 10240 );
         if ( $ret != ARCHIVE_OK ) {
-            my $open_filename_errno     = $r->errno;
-            my $open_filename_strerr    = strerror($open_filename_errno);
-            my $archive_exists          = -e $archive ? 'yes' : 'no';
-            my $archive_readable        = -r $archive ? 'yes' : 'no';
-            my $archive_size            = -e $archive ? (-s _) : 'NA';
-            my $open_filename_err   = "Couldn't open archive '$archive' (id:$arcid, exists:$archive_exists; readable:$archive_readable; size:$archive_size)"
-                . "libarchive: " . $r->error_string . " (errno $open_filename_errno: $open_filename_strerr)";
+            my $open_filename_errno  = $r->errno;
+            my $open_filename_strerr = strerror($open_filename_errno);
+            my $archive_exists       = -e $archive ? 'yes'    : 'no';
+            my $archive_readable     = -r $archive ? 'yes'    : 'no';
+            my $archive_size         = -e $archive ? ( -s _ ) : 'NA';
+            my $open_filename_err =
+              "Couldn't open archive '$archive' (id:$arcid, exists:$archive_exists; readable:$archive_readable; size:$archive_size)"
+              . "libarchive: "
+              . $r->error_string
+              . " (errno $open_filename_errno: $open_filename_strerr)";
             $logger->error($open_filename_err);
             die $open_filename_err;
         }
@@ -502,7 +506,10 @@ sub get_filelist ($archive, $arcid) {
 
     }
 
-    @files = sort { &expand($a) cmp &expand($b) } @files;
+    @files = map { $_->[0] }          # Map back to only having the file
+      sort { $a->[1] cmp $b->[1] }    # Sort by said expanded value
+      map  { [ $_, expand($_) ] }     # Map to an array containing the file and the expanded/sprintf'd value we actually sort by
+      @files;                         # List of files
 
     # Move front cover pages to the start of a gallery, and miscellaneous pages such as translator credits to the end.
     my @cover_pages  = grep { /^(?!.*(back|end|rear|recover|discover)).*cover.*/i } @files;
@@ -685,9 +692,10 @@ sub extract_single_file ( $archive, $filepath ) {
 
         # Decode path before passing it to VIPS
         $archive = decode_utf8($archive);
-        my $pdf_page = LANraragi::Utils::Vips::pdfload_page_dpi($archive, $page - 1, 200);
+        my $pdf_page = LANraragi::Utils::Vips::pdfload_page_dpi( $archive, $page - 1, 200 );
+
         # This is a bit Rube Goldberg, but the rest of the stack assumes that this function returns image file data...
-        my $buf = LANraragi::Utils::Vips::write_to_buffer($pdf_page, ".jpg", 80);
+        my $buf = LANraragi::Utils::Vips::write_to_buffer( $pdf_page, ".jpg", 80 );
         LANraragi::Utils::Vips::unref_image($pdf_page);
         return $buf;
     } else {

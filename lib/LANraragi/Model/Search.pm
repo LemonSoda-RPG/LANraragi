@@ -38,7 +38,15 @@ sub do_search ( $filter, $category_id, $start, $sortkey, $sortorder, $newonly, $
         return ( -1, -1, () );
     }
 
-    $filter = $filter // "";
+    $filter        = "" unless defined $filter;
+    $category_id   = "" unless defined $category_id;
+    $start         = 0  unless defined $start;
+    $sortkey       = "" unless defined $sortkey;
+    $newonly       = 0  unless defined $newonly;
+    $untaggedonly  = 0  unless defined $untaggedonly;
+    $grouptanks    = 0  unless defined $grouptanks;
+    $hidecompleted = 0  unless defined $hidecompleted;
+
     my $tankcount = $redis->scard("LRR_TANKGROUPED") + 0;
 
     # Get tank ids count
@@ -256,19 +264,18 @@ LUA
 
             my @ids = ();
 
-           # Specific cases for searches that don't depend on tags/name 
-           # You can search for galleries with a specific number of pages with pages:20, or with a page range: pages:>20 pages:<=30.
-           # Or you can search for galleries with a specific number of pages read with read:20, or any pages read: read:>0
-           # Or you can search for galleries by last read time (unix timestamp) with lastread:>1589038280, or any read galleries: lastread:>0
+  # Specific cases for searches that don't depend on tags/name
+  # You can search for galleries with a specific number of pages with pages:20, or with a page range: pages:>20 pages:<=30.
+  # Or you can search for galleries with a specific number of pages read with read:20, or any pages read: read:>0
+  # Or you can search for galleries by last read time (unix timestamp) with lastread:>1589038280, or any read galleries: lastread:>0
             if ( $tag =~ /^(read|pages|lastread):(>|<|>=|<=)?(\d+)$/ ) {
                 my $col       = $1;
                 my $operator  = $2;
                 my $pagecount = $3;
 
-                $logger->debug("Searching for IDs with $operator $pagecount $col");
-
                 # If no operator is specified, we assume it's an exact match
                 $operator = "=" if !$operator;
+                $logger->debug("Searching for IDs with $operator $pagecount $col");
 
                 # Change the column based off the tag searched.
                 # "pages" -> "pagecount"
@@ -569,10 +576,10 @@ LUA
         @unkeyed_ids = grep { !( defined $tmpfilter{$_} && $tmpfilter{$_} > 0 ) } @filtered;
 
         # Sorting remains done in Perl -- Invert sort order for lastreadtime, biggest timestamps come first
-        @sorted = map { $_->[0] }                    # Map back to only having the ID
-          sort { $b->[1] <=> $a->[1] }               # Sort by the timestamp
-          map  { [ $_, $tmpfilter{$_} ] }            # Map to an array containing the ID and the timestamp
-          @keyed_ids;                                # List of read IDs
+        @sorted = map { $_->[0] }            # Map back to only having the ID
+          sort { $b->[1] <=> $a->[1] }       # Sort by the timestamp
+          map  { [ $_, $tmpfilter{$_} ] }    # Map to an array containing the ID and the timestamp
+          @keyed_ids;                        # List of read IDs
 
     } else {
 
@@ -623,7 +630,7 @@ LUA
         }
 
         # If this is a date_added/timestamp sort, we need to have the same behavior here
-        # as in Tankoubon::get_tank_unified_tags, where timestamps are inferred by the containing archives. 
+        # as in Tankoubon::get_tank_unified_tags, where timestamps are inferred by the containing archives.
         if ( $sortkey eq "date_added" || $sortkey eq "timestamp" ) {
             _impute_tank_date_tags( \%tmpfilter, $sortkey, @filtered );
         }
@@ -666,7 +673,7 @@ sub _get_tank_lastreadtime ( $redis, $tank_id ) {
 }
 
 # For tanks currently unkeyed in search results (filter is at "zzzz"),
-# get the unified tags from the model and check if any of them match the sortkey namespace.  
+# get the unified tags from the model and check if any of them match the sortkey namespace.
 # This is mostly meant for date_added/timestamp, which are inferred from the member archives if not present on the tank itself.
 sub _impute_tank_date_tags ( $tmpfilter, $sortkey, @filtered ) {
     foreach my $id (@filtered) {

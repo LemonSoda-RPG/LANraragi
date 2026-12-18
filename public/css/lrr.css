@@ -253,6 +253,7 @@ p#nb {
   font-size: 15em;
   margin: -3.9375rem auto 0;
   text-align: center;
+  z-index: 999;
 }
 
 #overlay-shade {
@@ -766,10 +767,6 @@ body.swal2-shown>[aria-hidden="true"] {
   color: #ff5252;
   opacity: 1;
   transform: scale(1.12);
-}
-
-.pagecount {
-  vertical-align: unset !important;
 }
 
 .page-link {

@@ -68,11 +68,12 @@ my $inotifysub = sub {
 sub initialize_from_new_process {
 
     if ( !IS_UNIX ) {
+
         # Enable autoflush
         $| = 1;
     }
 
-    my $userdir = LANraragi::Model::Config->get_userdir;
+    my $userdir         = LANraragi::Model::Config->get_userdir;
     my $metrics_enabled = LANraragi::Model::Config->enable_metrics;
 
     if ($metrics_enabled) {
@@ -90,7 +91,7 @@ sub initialize_from_new_process {
         directories     => [$userdir],
         filter          => qr/\.(?:zip|rar|7z|tar|tar\.gz|lzma|xz|cbz|cbr|cb7|cbt|cbw|pdf|epub|tar\.zst|zst)$/i,
         follow_symlinks => 1,
-        exclude         => [ 'thumb', '.' ],                                                                   #excluded subdirs
+        exclude         => [ 'thumb', '.' ],                                                                       #excluded subdirs
     );
 
     my $class = ref($contentwatcher);
@@ -99,7 +100,7 @@ sub initialize_from_new_process {
     # manual event loop
     $logger->info("All done! Now dutifully watching your files. ");
 
-    my $running = 1;
+    my $running         = 1;
     my $metrics_counter = 0;
 
     while ($running) {
@@ -112,7 +113,7 @@ sub initialize_from_new_process {
 
         # Collect metrics every 30 seconds (30 * 1 second intervals)
         if ( $metrics_enabled && ++$metrics_counter >= 30 ) {
-            LANraragi::Model::Metrics::collect_process_metrics( "shinobu" );
+            LANraragi::Model::Metrics::collect_process_metrics("shinobu");
             $metrics_counter = 0;
         }
 
@@ -120,6 +121,7 @@ sub initialize_from_new_process {
     }
 
     if ( !IS_UNIX ) {
+
         # Cleanly shutdown filewatcher
         $contentwatcher->dispose;
     }
@@ -168,13 +170,16 @@ sub update_filemap {
     $redis->quit();
 
     eval {
-        if ( IS_UNIX ) {
+        if (IS_UNIX) {
+
             # Now that we have all new files, process them...with multithreading!
             mce_loop {
-                add_new_files(@{ $_ });
-            } \@newfiles;
+                add_new_files( @{$_} );
+            }
+            \@newfiles;
             MCE::Loop->finish;
         } else {
+
             # libarchive does not support threading on Windows
             add_new_files(@newfiles);
         }
@@ -225,7 +230,7 @@ sub add_to_filemap ( $redis_cfg, $file ) {
         eval { $id = compute_id($file); };
         my $compute_error = $@;
 
-        if ($compute_error && -e $file) {
+        if ( $compute_error && -e $file ) {
             $logger->error("Couldn't open $file for ID computation: $compute_error");
             $logger->error("Giving up on adding it to the filemap.");
             return;
@@ -235,11 +240,9 @@ sub add_to_filemap ( $redis_cfg, $file ) {
         }
 
         # Acquire exclusive metadata and file write access for archive by ID with 1m timeout
-        my ($acquired, $is_new) = exec_with_lock_pure(
-            [ "archive-write:$id" ],
-            sub { update_filemap_entry( $logger, $id, $file, $redis_cfg, $redis_arc ) },
-            undef, 60
-        );
+        my ( $acquired, $is_new ) =
+          exec_with_lock_pure( ["archive-write:$id"], sub { update_filemap_entry( $logger, $id, $file, $redis_cfg, $redis_arc ) },
+            undef, 60 );
 
         if ( !$acquired ) {
             $logger->warn("Write lock already acquired for archive $file with ID $id, skipping.");
@@ -261,6 +264,7 @@ sub update_filemap_entry ( $logger, $id, $file, $redis_cfg, $redis_arc ) {
 
     $logger->debug("Computed ID is $id.");
     unless ( -e $file ) {
+
         # A race condition check, if the file was deleted after ID computation but before a lock was acquired.
         $logger->warn("File does not exist; giving up on adding it to the filemap: $file");
         return;
@@ -278,7 +282,7 @@ sub update_filemap_entry ( $logger, $id, $file, $redis_cfg, $redis_arc ) {
             $logger->info("$file has been modified, updating its ID from $filemap_id to $id.");
 
             # Note: The logic here is technically different than the one in Upload.pm.
-            # Upload.pm checks replace_duplicates and wipes the previous ID/metadata. 
+            # Upload.pm checks replace_duplicates and wipes the previous ID/metadata.
             # Shinobu just updates the ID in the database and leaves the old metadata in place.
             # There's no way to assess user intent just from a filewatcher though, so we act non-destructively.
             change_archive_id( $filemap_id, $id );
@@ -360,14 +364,32 @@ sub deleted_file_callback ($name) {
     $logger->info("$name was deleted from the content folder!");
     unless ( -d $name ) {
 
-        my $redis = LANraragi::Model::Config->get_redis_config;
+        my $redis     = LANraragi::Model::Config->get_redis_config;
+        my $redis_arc = LANraragi::Model::Config->get_redis;
+
+        my $filemap_id = $redis->hget( "LRR_FILEMAP", $name );
 
         # Prune file from filemap
         $redis->hdel( "LRR_FILEMAP", $name );
 
+        # Blank out filename from DB if we have a valid matching ID
+        if ($filemap_id) {
+            exec_with_lock_pure(
+                ["archive-write:$filemap_id"],
+                sub {
+                    return unless ( $redis_arc->hget( $filemap_id, "file" ) // "" ) eq $name;
+
+                    $logger->info("Removing file reference in the database entry for $filemap_id.");
+                    $redis_arc->hset( $filemap_id, "file", "" );
+                },
+                $redis
+            );
+        }
+
         eval { invalidate_cache(); };
 
         $redis->quit();
+        $redis_arc->quit();
     }
 }
 
@@ -387,7 +409,6 @@ sub add_new_files (@files) {
 
     $redis->quit();
 }
-
 
 sub add_new_file ( $id, $file ) {
 
