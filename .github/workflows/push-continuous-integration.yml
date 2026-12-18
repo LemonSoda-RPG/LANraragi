@@ -10,7 +10,7 @@ on:
       integration_test_ref:
         description: 'Integration testing repository git commit hash or branch'
         required: true
-        default: '8f0993203d32045f5f808087065b19d6cd0bef94'
+        default: '8f2fba6cfc5f582e776615359113d9ff37218b3d'
 
 env:
   INTEGRATION_TEST_REPOSITORY: ${{ github.event.inputs.integration_test_repository || 'psilabs-dev/aio-lanraragi' }}
@@ -97,6 +97,11 @@ jobs:
           repository: ${{ env.INTEGRATION_TEST_REPOSITORY }}
           ref: ${{ env.INTEGRATION_TEST_REF }}
           path: aio-lanraragi
+      # Keep custom workflow_dispatch checkouts unmodified.
+      - name: Apply LANraragi browser regression tests
+        if: env.INTEGRATION_TEST_REPOSITORY == 'psilabs-dev/aio-lanraragi' && env.INTEGRATION_TEST_REF == '8f2fba6cfc5f582e776615359113d9ff37218b3d'
+        working-directory: aio-lanraragi
+        run: git apply --whitespace=error ../lanraragi/.github/patches/*.patch
       - name: Set up Python
         uses: actions/setup-python@v6
         with:

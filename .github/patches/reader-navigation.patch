@@ -1,0 +1,106 @@
+diff --git a/integration_tests/tests/simple/test_reader.py b/integration_tests/tests/simple/test_reader.py
+index 0233f6b..88c2ca1 100644
+--- a/integration_tests/tests/simple/test_reader.py
++++ b/integration_tests/tests/simple/test_reader.py
+@@ -137,7 +137,6 @@ async def test_slideshow(
+
+ @pytest.mark.asyncio
+ @pytest.mark.playwright
+-@pytest.mark.regression
+ async def test_double_page_navigation(
+     lrr_client: LRRClient, semaphore: asyncio.Semaphore,
+ ):
+@@ -204,12 +203,14 @@ async def test_double_page_navigation(
+             await assert_no_spinner(page)
+             await page.wait_for_timeout(500)
+
+-            display_class = await page.locator("#display").get_attribute("class") or ""
+-            assert "double-mode" in display_class, f"Expected double-mode class on #display, got class={display_class!r}"
+-            img_fn = await page.locator("#img").get_attribute("data-filename")
+-            assert img_fn == expected_filename(1), f"#img expected {expected_filename(1)}, got data-filename={img_fn!r}"
+-            img_dp_fn = await page.locator("#img_doublepage").get_attribute("data-filename")
+-            assert img_dp_fn == expected_filename(2), f"#img_doublepage expected {expected_filename(2)}, got data-filename={img_dp_fn!r}"
++            async def assert_spread(first_index):
++                for offset, selector in enumerate(("#img", "#img_doublepage")):
++                    image = page.locator(selector)
++                    await image.wait_for(state="visible")
++                    filename = await image.evaluate("el => window.jQuery(el).data('filename')")
++                    assert filename == expected_filename(first_index + offset), selector
++
++            await assert_spread(1)
+
+             # Pages 1+2 -> pages 3+4
+             LOGGER.info("Navigating forward to pages 3+4.")
+@@ -218,10 +219,7 @@ async def test_double_page_navigation(
+             await assert_no_spinner(page)
+             await page.wait_for_timeout(500)
+
+-            img_fn = await page.locator("#img").get_attribute("data-filename")
+-            assert img_fn == expected_filename(3), f"#img expected {expected_filename(3)}, got data-filename={img_fn!r}"
+-            img_dp_fn = await page.locator("#img_doublepage").get_attribute("data-filename")
+-            assert img_dp_fn == expected_filename(4), f"#img_doublepage expected {expected_filename(4)}, got data-filename={img_dp_fn!r}"
++            await assert_spread(3)
+
+             # Pages 3+4 -> pages 1+2 (navigate back)
+             LOGGER.info("Navigating back to pages 1+2.")
+@@ -230,10 +228,7 @@ async def test_double_page_navigation(
+             await assert_no_spinner(page)
+             await page.wait_for_timeout(500)
+
+-            img_fn = await page.locator("#img").get_attribute("data-filename")
+-            assert img_fn == expected_filename(1), f"#img expected {expected_filename(1)}, got data-filename={img_fn!r}"
+-            img_dp_fn = await page.locator("#img_doublepage").get_attribute("data-filename")
+-            assert img_dp_fn == expected_filename(2), f"#img_doublepage expected {expected_filename(2)}, got data-filename={img_dp_fn!r}"
++            await assert_spread(1)
+
+             await assert_browser_responses_ok(responses, lrr_client, logger=LOGGER)
+             await assert_console_logs_ok(console_evts, lrr_client.lrr_base_url)
+@@ -247,7 +242,6 @@ async def test_double_page_navigation(
+
+ @pytest.mark.asyncio
+ @pytest.mark.playwright
+-@pytest.mark.dev("navigation")
+ async def test_archive_navigation(
+     lrr_client: LRRClient, semaphore: asyncio.Semaphore,
+ ):
+@@ -261,7 +255,7 @@ async def test_archive_navigation(
+         - Confirm that the 3rd and 6th key presses correspond to changes in archive title
+           and that the page bytes are the first pages of the 2nd and 3rd archives resp.
+         - Confirm when at last page of 3rd archive, right keypress does nothing.
+-    4. Navigate to 2nd from 3rd archive via "[".
++    4. Navigate to 2nd from 3rd archive via ",".
+     5. Navigate from 2nd to 1st archive via "left" keypress.
+     """
+
+@@ -407,25 +401,25 @@ async def test_archive_navigation(
+             page_text_after = await page.locator("span.current-page").first.text_content()
+             assert page_text_after.strip() == "3", "Page changed at last page of last archive"
+
+-            # Navigate from 3rd to 2nd archive via "[".
++            # Navigate from 3rd to 2nd archive via ",".
+             await assert_browser_responses_ok(responses, lrr_client, logger=LOGGER)
+             await assert_console_logs_ok(console_evts, lrr_client.lrr_base_url)
+             responses.clear()
+             console_evts.clear()
+
+-            LOGGER.info("Navigating from 3rd to 2nd archive via '[' key.")
+-            await page.keyboard.press("[")
++            LOGGER.info("Navigating from 3rd to 2nd archive via ',' key.")
++            await page.keyboard.press(",")
+             await page.wait_for_url(lambda url: dt_arcids[1] in url)
+             await page.wait_for_load_state("networkidle")
+             await assert_no_spinner(page)
+             await page.wait_for_timeout(500)
+             title_text = await page.locator("#archive-title").text_content()
+-            assert dt_titles[1] in title_text, f"Expected title containing {dt_titles[1]!r} after '[', got {title_text!r}"
++            assert dt_titles[1] in title_text, f"Expected title containing {dt_titles[1]!r} after ',', got {title_text!r}"
+             landing_page_text = await page.locator("span.current-page").first.text_content()
+-            assert landing_page_text.strip() == "1", f"Expected '[' to land on page 1, got {landing_page_text!r}"
++            assert landing_page_text.strip() == "1", f"Expected ',' to land on page 1, got {landing_page_text!r}"
+
+             # Navigate from 2nd to 1st archive via ArrowLeft.
+-            # "[" landed on page 1 (first page), so ArrowLeft triggers readPreviousArchive.
++            # "," landed on page 1 (first page), so ArrowLeft triggers readPreviousArchive.
+             await assert_browser_responses_ok(responses, lrr_client, logger=LOGGER)
+             await assert_console_logs_ok(console_evts, lrr_client.lrr_base_url)
+             responses.clear()

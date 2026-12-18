@@ -1,0 +1,20 @@
+diff --git a/integration_tests/tests/test_auth.py b/integration_tests/tests/test_auth.py
+index d06e845..782b54f 100644
+--- a/integration_tests/tests/test_auth.py
++++ b/integration_tests/tests/test_auth.py
+@@ -189,6 +189,15 @@ async def sample_test_api_auth_matrix(
+         try:
+             page = await bc.new_page()
+
++            # Keep authentication checks independent of GitHub availability and rate limits.
++            await page.route(
++                "https://api.github.com/repos/difegue/lanraragi/releases/latest",
++                lambda route: route.fulfill(
++                    json={"tag_name": "v0.0.0", "body": "Test release"},
++                    headers={"Access-Control-Allow-Origin": "*"},
++                ),
++            )
++
+             # capture all network and console traffic
+             responses: list[playwright.async_api._generated.Response] = []
+             console_evts: list[playwright.async_api._generated.ConsoleMessage] = []

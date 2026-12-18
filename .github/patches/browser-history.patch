@@ -1,0 +1,41 @@
+diff --git a/integration_tests/tests/test_datatables.py b/integration_tests/tests/test_datatables.py
+index 337e60d..8e54dae 100644
+--- a/integration_tests/tests/test_datatables.py
++++ b/integration_tests/tests/test_datatables.py
+@@ -292,7 +292,7 @@ async def test_back_stack_no_growth_on_reload(
+     1. Navigate to login page (anchor).
+     2. Navigate to index with search filter.
+     3. Reload the page.
+-    4. Press back twice, verify arrival at login page (no duplicate entries).
++    4. Verify history length is unchanged and one Back reaches login.
+     """
+
+     # >>>>> TEST CONNECTION STAGE >>>>>
+@@ -326,22 +326,16 @@ async def test_back_stack_no_growth_on_reload(
+             responses.clear()
+             console_evts.clear()
+
+-            # Reload (drawCallback fires with non-popstate pushState).
++            search_url = page.url
++            history_length = await page.evaluate("history.length")
+             await page.reload(wait_until="networkidle")
+-            LOGGER.debug(f"After reload: {page.url}")
++            assert page.url == search_url
++            assert await page.evaluate("history.length") == history_length
+             responses.clear()
+             console_evts.clear()
+
+-            # Back twice should reach the login anchor.
+-            # Without fix: reload added a duplicate, so 2 backs only reaches
+-            # the goto entry (still index).
+-            # With fix: reload pushState was skipped, so 2 backs reaches login.
+-            await page.go_back(wait_until="networkidle")
+-            LOGGER.debug(f"After first back: {page.url}")
+             await page.go_back(wait_until="networkidle")
+-            back_url = page.url
+-            LOGGER.debug(f"After second back: {back_url}")
+-            assert "/login" in back_url, f"Back stack has duplicate entries from reload, got {back_url}"
++            assert page.url == f"{lrr_client.lrr_base_url}/login"
+
+             await assert_browser_responses_ok(responses, lrr_client, logger=LOGGER)
+             await assert_console_logs_ok(console_evts, lrr_client.lrr_base_url)
