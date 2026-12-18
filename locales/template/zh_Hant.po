@@ -925,7 +925,7 @@ msgid "Drag to reorder"
 msgstr ""
 
 msgid "Done"
-msgstr ""
+msgstr "完成"
 
 msgid "Enter a value..."
 msgstr ""

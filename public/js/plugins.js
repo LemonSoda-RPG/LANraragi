@@ -111,7 +111,7 @@ Plugins.openSettings = async function () {
     await LRR.showPopUp({
         title: $button.data("popup-title"),
         html: $settings[0],
-        confirmButtonText: I18N.Done,
+        confirmButtonText: $button.attr("data-close-label") || "Done",
         width: "40em",
         willClose: () => {
             $settings.hide();
